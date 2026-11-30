@@ -51,6 +51,8 @@ struct UserConfig {
     var server: ServerCard?
     var stateDir: URL
     var ghPath: String
+    /// Global shortcuts: "jump" (to the session that needs you) and "panel" (show / hide).
+    var shortcuts: [String: String]
     var loadError: String?
 
     static let path: URL = {
@@ -76,6 +78,8 @@ struct UserConfig {
             server: parseServer(obj["server"]),
             stateDir: URL(fileURLWithPath: expand(obj["stateDir"] as? String ?? "~/.claude/state/dekhrekh")),
             ghPath: gh,
+            shortcuts: ["jump": "ctrl+opt+j", "panel": "ctrl+opt+l"]
+                .merging(obj["shortcuts"] as? [String: String] ?? [:]) { _, user in user },
             loadError: error
         )
     }

@@ -19,6 +19,8 @@ final class Store: ObservableObject {
     private static let statusNoteSeconds: TimeInterval = 120
     /// Session-id prefixes (8 chars) that have already handed off; they get no second button.
     @Published private(set) var handedOff: Set<String> = []
+    /// Session-id prefixes that forwarded subagent reports as a relay after handing off.
+    @Published private(set) var relayed: Set<String> = []
     /// Idle sessions whose last reply ended with a question for the user.
     @Published private(set) var questions: [String: String] = [:]
     private var knownAsking: Set<String> = []
@@ -146,6 +148,7 @@ final class Store: ObservableObject {
         sessions = fresh
         claims = scan.claims
         handedOff = scan.handedOff
+        relayed = scan.relayed
         subagents = scan.subagents
         restartCheck = RestartCheck(sessions: fresh, subagents: scan.subagents)
         questions = scan.questions
@@ -210,11 +213,13 @@ final class Store: ObservableObject {
         restorable = nil
     }
 
-    func handoff(_ s: Session) {
+    /// `relay` hands off even with subagents running: the old session stays open to forward their
+    /// results instead of the handoff being refused.
+    func handoff(_ s: Session, relay: Bool = false) {
         let op = beginStatus(s, "Handing off: asking the session to write its handoff...")
         let statusline = SessionReader.readStatusline()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Handoff.run(s, statusline: statusline, force: false) { line in
+            let result = Handoff.run(s, statusline: statusline, force: relay) { line in
                 DispatchQueue.main.async { self.setStatus(s, op, "Handing off: " + line) }
             }
             DispatchQueue.main.async {
@@ -267,6 +272,30 @@ final class Store: ObservableObject {
             self.handoffStatus[s.id] = nil
             self.statusOwner[s.id] = nil
         }
+    }
+
+    /// Sessions that need you, in the order the jump shortcut visits them: waiting ones, longest
+    /// wait first, then ones whose turn just finished, newest first.
+    func jumpTargets() -> [Session] {
+        let fg = sessions.filter { !$0.isBackground }
+        return fg.filter { $0.status == .waiting }.sorted { $0.statusSince < $1.statusSince }
+            + fg.filter { $0.status == .idle }.sorted { $0.statusSince > $1.statusSince }
+    }
+
+    private var jumpCycle: (ids: [String], index: Int, at: Date)?
+
+    /// Brings the next session that needs you to the front, cursor in its prompt. Pressed again
+    /// within a few seconds it moves on to the next one. False when no session needs you.
+    @discardableResult
+    func jump() -> Bool {
+        let targets = jumpTargets()
+        guard !targets.isEmpty else { return false }
+        let ids = targets.map(\.id)
+        var index = 0
+        if let c = jumpCycle, Date().timeIntervalSince(c.at) < 8, c.ids == ids { index = (c.index + 1) % ids.count }
+        jumpCycle = (ids, index, Date())
+        TerminalFocus.focus(targets[index])
+        return true
     }
 
     private var prFetch: Task<Void, Never>?
