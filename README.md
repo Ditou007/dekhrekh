@@ -99,6 +99,7 @@ server sections. To change that, create `~/.config/dekhrekh/config.json`. Every 
 | `repos` | GitHub repos to watch. `ghUser` picks a `gh` account if you have several. With `actors` or `branches`, only those runs count. |
 | `server` | Turns on the server card. `parked` lists machines stopped on purpose. |
 | `stateDir` | Where Dekhrekh keeps its files (default `~/.claude/state/dekhrekh`). |
+| `shortcuts` | Global shortcuts: `jump` brings the next session that needs you to the front (press again to move on), `panel` shows or hides the panel. Defaults `{"jump": "ctrl+opt+j", "panel": "ctrl+opt+l"}`; the menu says if another app already holds one. |
 
 `dekhrekh config` shows what was loaded. Restart the app after editing.
 
@@ -144,7 +145,7 @@ USAGE
 | `dekhrekh show <session>` | One session's folder, branch, recent prompts, replies and tool calls |
 | `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim |
 | `dekhrekh ci --wait` / `ci --stats` | Wait for CI on this branch and print the failing step / queue and run times per job |
-| `dekhrekh handoff <session>` | The panel's handoff button |
+| `dekhrekh handoff <session> [--force]` | The panel's handoff button; `--force` hands off with subagents running, keeping the old session open to relay their results |
 | `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group |
 | `dekhrekh tell <session> "…"` | Type a message into another session's tab (from your own terminal) |
 | `dekhrekh restore` | Reopen the sessions that were open before a restart |
