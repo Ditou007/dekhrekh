@@ -189,15 +189,18 @@ private struct ContextMeter: View {
 
     var body: some View {
         if let r = remaining {
+            // Show how much context is used, not how much is left: a bar that fills up and a
+            // number that grows read the same way as the usage limits. Colours still follow `remaining`.
+            let used = min(max(100 - r, 0), 100)
             let color = color(for: r)
             HStack(spacing: 4) {
-                Bar(fraction: r / 100, color: color, height: 3).frame(width: 28)
-                Text("\(Int(r.rounded()))%")
+                Bar(fraction: used / 100, color: color, height: 3).frame(width: 28)
+                Text("\(Int(used.rounded()))%")
                     .font(Fonts.numSmall)
                     .foregroundColor(color)
                     .frame(width: 26, alignment: .trailing)
             }
-            .help("Context left")
+            .help("Context used (\(Int(r.rounded()))% left)")
         } else {
             Text("·").font(Fonts.numSmall).foregroundColor(Palette.faint).frame(width: 58, alignment: .trailing)
         }
