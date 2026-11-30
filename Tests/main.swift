@@ -197,5 +197,26 @@ do {
     equal(SessionReader.match("nothing", in: all).count, 0, "no match")
 }
 
+// MARK: Handoff relay
+
+do {
+    let file = "/tmp/handoffs/aaaa1111-20261130T100000Z.md"
+    equal(Handoff.relayPath(handoff: file, index: 2), "/tmp/handoffs/aaaa1111-20261130T100000Z-relay-2.md",
+          "relay reports sit next to the handoff, numbered")
+
+    let plain = Handoff.request(path: file, newName: "web (cont.)", subagents: [])
+    check(plain.hasSuffix("Write only that file, then stop."), "no subagents: just write the file")
+    check(!plain.contains("relay"), "no subagents: no relay instructions")
+
+    let relay = Handoff.request(path: file, newName: "web (cont.)", subagents: ["Build API", "Fix tests"])
+    check(relay.contains("2 subagents still running (Build API; Fix tests)"), "relay names the running subagents")
+    check(relay.contains("In flight, do not touch"), "relay asks for the in-flight list")
+    check(relay.contains("-relay-<n>.md"), "relay writes full reports to files")
+    check(relay.contains("at most three lines"), "relay sends short summaries")
+    check(relay.contains("\"web (cont.)\""), "relay names the new session")
+    check(relay.hasSuffix("end your turn with the line \"\(Handoff.relayDoneLine)\" and do nothing else."),
+          "relay ends with the done line")
+}
+
 print(failures == 0 ? "ok: \(checks) checks passed" : "\(failures) of \(checks) checks failed")
 exit(failures == 0 ? 0 : 1)

@@ -19,6 +19,8 @@ final class Store: ObservableObject {
     private static let statusNoteSeconds: TimeInterval = 120
     /// Session-id prefixes (8 chars) that have already handed off; they get no second button.
     @Published private(set) var handedOff: Set<String> = []
+    /// Session-id prefixes that forwarded subagent reports as a relay after handing off.
+    @Published private(set) var relayed: Set<String> = []
     /// Idle sessions whose last reply ended with a question for the user.
     @Published private(set) var questions: [String: String] = [:]
     private var knownAsking: Set<String> = []
@@ -146,6 +148,7 @@ final class Store: ObservableObject {
         sessions = fresh
         claims = scan.claims
         handedOff = scan.handedOff
+        relayed = scan.relayed
         subagents = scan.subagents
         restartCheck = RestartCheck(sessions: fresh, subagents: scan.subagents)
         questions = scan.questions
@@ -210,11 +213,13 @@ final class Store: ObservableObject {
         restorable = nil
     }
 
-    func handoff(_ s: Session) {
+    /// `relay` hands off even with subagents running: the old session stays open to forward their
+    /// results instead of the handoff being refused.
+    func handoff(_ s: Session, relay: Bool = false) {
         let op = beginStatus(s, "Handing off: asking the session to write its handoff...")
         let statusline = SessionReader.readStatusline()
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Handoff.run(s, statusline: statusline, force: false) { line in
+            let result = Handoff.run(s, statusline: statusline, force: relay) { line in
                 DispatchQueue.main.async { self.setStatus(s, op, "Handing off: " + line) }
             }
             DispatchQueue.main.async {

@@ -82,18 +82,54 @@ private struct SessionRow: View {
                 .foregroundColor(Palette.faint)
                 .padding(.leading, 20)
         } else if let r = session.ctxRemaining, r <= Handoff.offerBelowRemaining, !session.isBackground {
-            Button("Hand off to a new session") { store.handoff(session) }
+            if let agents = store.subagents[session.id], !agents.isEmpty {
+                relayHandoff(agents.count)
+            } else {
+                Button("Hand off to a new session") { store.handoff(session) }
+                    .controlSize(.small)
+                    .padding(.leading, 20)
+                    .help("Asks this session to write a handoff, then opens a new session with the same folder, account, model and effort that continues from it. This session stays open.")
+            }
+        }
+    }
+
+    @State private var confirmingRelay = false
+
+    /// With subagents running, the handoff keeps this session open as a relay, so it asks first.
+    @ViewBuilder
+    private func relayHandoff(_ count: Int) -> some View {
+        let agents = "\(count) subagent\(count == 1 ? "" : "s")"
+        if confirmingRelay {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("This session stays open, starts nothing new, and forwards its \(agents)' results to the new one. Their files stay off-limits there until each result arrives.")
+                    .font(Fonts.small)
+                    .foregroundColor(Palette.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Button("Hand off and relay") {
+                        confirmingRelay = false
+                        store.handoff(session, relay: true)
+                    }
+                    Button("Cancel") { confirmingRelay = false }
+                }
+                .controlSize(.small)
+            }
+            .padding(.leading, 20)
+        } else {
+            Button("Hand off · relay \(agents)") { confirmingRelay = true }
                 .controlSize(.small)
                 .padding(.leading, 20)
-                .help("Asks this session to write a handoff, then opens a new session with the same folder, account, model and effort that continues from it. This session stays open.")
+                .help("Opens a new session for new work now. This one finishes its \(agents) and forwards each result to it.")
         }
     }
 
     private var handedOffNote: String {
-        guard let agents = store.subagents[session.id] else {
-            return "Handed off; you can close this tab once it says it is done."
+        if let agents = store.subagents[session.id] {
+            return "Handed off; relaying: \(agents.count) subagent\(agents.count == 1 ? "" : "s") still running."
         }
-        return "Handed off; relaying \(agents.count) subagent result(s) to the new session."
+        return store.relayed.contains(String(session.id.prefix(8)))
+            ? "Relay done: subagent results forwarded. You can close this tab."
+            : "Handed off; you can close this tab once it says it is done."
     }
 
     private func moveButton(to target: Profile) -> some View {
