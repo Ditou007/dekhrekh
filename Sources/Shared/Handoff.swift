@@ -31,6 +31,12 @@ enum Handoff {
         return Set(names.filter { $0.hasSuffix(".md") }.compactMap { $0.split(separator: "-").first.map(String.init) })
     }
 
+    /// Sessions that forwarded at least one subagent report as a relay.
+    static func relayed() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return Set(names.filter { $0.contains("-relay-") }.compactMap { $0.split(separator: "-").first.map(String.init) })
+    }
+
     struct Launch {
         let model: String?
         let effort: String?
@@ -48,13 +54,24 @@ enum Handoff {
             + "open questions for the user, exact next steps, and the key files, commands and IDs. "
         guard !subagents.isEmpty else { return base + "Write only that file, then stop." }
         // Subagents report to the session that started them, so this one stays open as a relay
-        // until they finish; the new session takes all new work.
+        // until they finish; the new session takes all new work. This session is already low on
+        // context, so each report goes to a file and only a short summary is sent on.
         return base
             + "You have \(subagents.count) subagents still running (\(subagents.joined(separator: "; "))). "
-            + "In the handoff, list each with what it will produce (branch, PR, files) and say its result will be forwarded. "
-            + "After writing the file, stay open but start no new work: the new session, named \"\(newName)\", takes over everything new. "
-            + "As each subagent finishes, send its report to that session with SendMessage (find its message name with `dekhrekh sessions`), "
-            + "including PR links and anything that needs follow-up. Once all \(subagents.count) have reported and been forwarded, tell the user you are done."
+            + "In the handoff, list each with what it will produce and the branch and files it is changing, under a heading \"In flight, do not touch\", and say its result will be forwarded. "
+            + "After writing the file, stay open as a relay only: start no new work and do not act on the results yourself, even to fix something; the new session, named \"\(newName)\", takes over everything new. "
+            + "As each subagent finishes, write its full report to \(relayPath(handoff: path, index: nil)) (numbered in the order they finish), "
+            + "then send that session a SendMessage of at most three lines: which subagent, the outcome, PR links, and the report's path (find its message name with `\(Config.cli) sessions`). "
+            + "Once all \(subagents.count) have been forwarded, end your turn with the line \"\(relayDoneLine)\" and do nothing else."
+    }
+
+    /// What the relay prints when its last result has gone to the new session.
+    static let relayDoneLine = "RELAY DONE: all results forwarded; this tab can be closed."
+
+    /// Where a relaying session writes the full report of its n-th finished subagent.
+    static func relayPath(handoff: String, index: Int?) -> String {
+        let stem = (handoff as NSString).deletingPathExtension
+        return stem + "-relay-" + (index.map(String.init) ?? "<n>") + ".md"
     }
 
     /// Runs the whole handoff, blocking. `progress` gets a line per stage.
@@ -100,7 +117,7 @@ enum Handoff {
         if let m = l.model { cmd += " --model \(Shell.quote(m))" }
         if let e = l.effort { cmd += " --effort \(Shell.quote(e))" }
         cmd += " -n \(Shell.quote(newName))"
-        let relay = agents.isEmpty ? "" : " The previous session (\(s.name)) stays open only to forward results from its \(agents.count) running subagents; they arrive as messages from it. Take over all new work yourself."
+        let relay = agents.isEmpty ? "" : " The previous session (\(s.name)) stays open only to forward results from its \(agents.count) running subagents; each arrives as a short message from it with the path of the full report. Take over all new work yourself, but leave the files and branches listed under \"In flight, do not touch\" alone until that subagent's result has arrived. `\(Config.cli) sessions` shows which of its subagents are still running."
         cmd += " " + Shell.quote("Continue the work from the handoff in \(file.path). Read it first, then carry on with the next steps it lists." + relay)
         if let err = openTab(cwd: s.cwd, command: cmd) { return .failure(.openFailed(err)) }
         progress("opened a new session: \(cmd)")

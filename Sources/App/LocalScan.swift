@@ -19,6 +19,7 @@ struct LocalScan {
     let sessions: [Session]
     let claims: [String: String]
     let handedOff: Set<String>
+    let relayed: Set<String>
     let subagents: [String: [RunningSubagent]]
     let questions: [String: String]
     let waitReasons: [String: WaitReason]
@@ -49,6 +50,7 @@ struct LocalScan {
             sessions: sessions,
             claims: sessions.reduce(into: [:]) { acc, s in acc[s.id] = Claims.read(for: s.id)?.note },
             handedOff: Handoff.handedOff(),
+            relayed: Handoff.relayed(),
             subagents: sessions.reduce(into: [:]) { acc, s in
                 let a = Subagents.running(for: s, statusline: statusline)
                 if !a.isEmpty { acc[s.id] = a }
