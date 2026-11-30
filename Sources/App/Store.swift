@@ -269,6 +269,30 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Sessions that need you, in the order the jump shortcut visits them: waiting ones, longest
+    /// wait first, then ones whose turn just finished, newest first.
+    func jumpTargets() -> [Session] {
+        let fg = sessions.filter { !$0.isBackground }
+        return fg.filter { $0.status == .waiting }.sorted { $0.statusSince < $1.statusSince }
+            + fg.filter { $0.status == .idle }.sorted { $0.statusSince > $1.statusSince }
+    }
+
+    private var jumpCycle: (ids: [String], index: Int, at: Date)?
+
+    /// Brings the next session that needs you to the front, cursor in its prompt. Pressed again
+    /// within a few seconds it moves on to the next one. False when no session needs you.
+    @discardableResult
+    func jump() -> Bool {
+        let targets = jumpTargets()
+        guard !targets.isEmpty else { return false }
+        let ids = targets.map(\.id)
+        var index = 0
+        if let c = jumpCycle, Date().timeIntervalSince(c.at) < 8, c.ids == ids { index = (c.index + 1) % ids.count }
+        jumpCycle = (ids, index, Date())
+        TerminalFocus.focus(targets[index])
+        return true
+    }
+
     private var prFetch: Task<Void, Never>?
     private var ciFetch: Task<Void, Never>?
 

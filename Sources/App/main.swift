@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildPanel()
+        registerShortcuts()
         buildStatusItem()
         store.objectWillChange
             .sink { [weak self] _ in
@@ -102,12 +103,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                        display: true)
     }
 
+    // MARK: Shortcuts
+
+    private var shortcutFailures: [String] = []
+
+    private func registerShortcuts() {
+        let s = Config.user.shortcuts
+        if let j = s["jump"], !HotKeys.shared.register(j, { [weak self] in self?.jumpToSession() }) {
+            shortcutFailures.append("jump (\(j))")
+        }
+        if let p = s["panel"], !HotKeys.shared.register(p, { [weak self] in self?.togglePanel() }) {
+            shortcutFailures.append("panel (\(p))")
+        }
+    }
+
+    @objc private func jumpToSession() {
+        if !store.jump() { NSSound.beep() }
+    }
+
     // MARK: Menu bar
 
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
-        menu.addItem(item("Show / Hide Panel", #selector(togglePanel), "l"))
+        let keys = Config.user.shortcuts
+        menu.addItem(item("Jump to Session That Needs You" + (keys["jump"].map { "  " + HotKeys.display($0) } ?? ""), #selector(jumpToSession), ""))
+        menu.addItem(item("Show / Hide Panel" + (keys["panel"].map { "  " + HotKeys.display($0) } ?? ""), #selector(togglePanel), "l"))
+        if !shortcutFailures.isEmpty {
+            let warn = NSMenuItem(title: "Shortcut taken by another app: " + shortcutFailures.joined(separator: ", "), action: nil, keyEquivalent: "")
+            warn.isEnabled = false
+            menu.addItem(warn)
+        }
         menu.addItem(item("Compact", #selector(toggleCompact), "c"))
         menu.addItem(item("Sound Alerts", #selector(toggleSound), "s"))
         menu.addItem(item("Hide from Screenshots", #selector(toggleCapture), "h"))
