@@ -3,12 +3,18 @@
 # server, for screenshots.
 # Nothing real is read except memory, and CI for two public repos. Run ./build.sh first.
 # Quit the installed Dekhrekh before running, or you will see two panels. Ctrl-C to stop.
+# For recordings, DEMO_FLIP_AFTER=<seconds> starts the waiting session as busy and flips it to
+# waiting on a permission prompt after that many seconds, so the change happens on camera.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 D="$(mktemp -d)"
 PORT=8765
 PIDS=()
+FLIP_AFTER="${DEMO_FLIP_AFTER:-0}"
+WAIT_MESSAGE="Claude needs your permission to use Bash"
+FLIP_SESSION_FILE=""
+FLIP_SID=""
 cleanup() { { kill "${PIDS[@]}"; wait; } 2>/dev/null || true; rm -rf "$D"; }
 trap cleanup EXIT
 
@@ -27,6 +33,11 @@ for row in "${sessions[@]}"; do
   IFS='|' read -r name folder status ctx claim <<< "$row"
   sleep 3600 & PIDS+=($!)
   sid="demo-$i"
+  if [ "$status" = waiting ] && [ "$FLIP_AFTER" != 0 ] && [ -z "$FLIP_SID" ]; then
+    status=busy
+    FLIP_SID="$sid"
+    FLIP_SESSION_FILE="$D/claude/sessions/$!.json"
+  fi
   cat > "$D/claude/sessions/$!.json" <<EOF
 {"pid": $!, "sessionId": "$sid", "name": "$name", "cwd": "${folder/#\~/$HOME}", "status": "$status",
  "kind": "interactive", "statusUpdatedAt": $(( (now - 60 * (i + 2)) * 1000 ))}
@@ -38,7 +49,7 @@ EOF
  "widget_profile": "work", "widget_ts": $now}
 EOF
   [ -n "$claim" ] && echo "{\"note\": \"$claim\", \"cwd\": \"${folder/#\~/$HOME}\", \"ts\": $now}" > "$D/state/claims/$sid.json"
-  [ "$status" = waiting ] && echo "{\"message\": \"Claude needs your permission to use Bash\", \"ts\": $now}" > "$D/state/notify/$sid.json"
+  [ "$status" = waiting ] && echo "{\"message\": \"$WAIT_MESSAGE\", \"ts\": $now}" > "$D/state/notify/$sid.json"
   i=$((i + 1))
 done
 
@@ -65,6 +76,16 @@ if [ "${1:-}" = cli ]; then
   shift
   DEKHREKH_CONFIG="$D/config.json" build/dekhrekh "$@"
   exit
+fi
+
+if [ -n "$FLIP_SID" ]; then
+  (
+    sleep "$FLIP_AFTER"
+    t=$(date +%s)
+    sed -i '' -e 's/"status": "busy"/"status": "waiting"/' \
+      -e "s/\"statusUpdatedAt\": [0-9]*/\"statusUpdatedAt\": $(( t * 1000 ))/" "$FLIP_SESSION_FILE"
+    echo "{\"message\": \"$WAIT_MESSAGE\", \"ts\": $t}" > "$D/state/notify/$FLIP_SID.json"
+  ) & PIDS+=($!)
 fi
 
 echo "demo running from $D (Ctrl-C to stop)"
