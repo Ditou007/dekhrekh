@@ -1,7 +1,7 @@
 import Foundation
 
 /// Usage samples over time, so the burn rate (and when a window will hit 100%) can be projected.
-/// One JSON line per change: {"p":"work","w":"5h","r":<resets_at>,"u":<used%>,"t":<epoch>}.
+/// One JSON line per change: {"p":<account key>,"w":"5h","r":<resets_at>,"u":<used%>,"t":<epoch>}.
 enum UsageHistory {
     static let file = Config.stateDir.appendingPathComponent("usage-history.jsonl")
     static let keepSeconds: TimeInterval = 26 * 3600
@@ -17,7 +17,8 @@ enum UsageHistory {
     }
 
     struct Sample {
-        let profile: String
+        /// `AccountGroup.key`: the account uuid, or `profile:<name>` when it is unknown.
+        let account: String
         let window: String
         let resetsAt: TimeInterval
         let used: Double
@@ -32,7 +33,7 @@ enum UsageHistory {
                   let r = (o["r"] as? NSNumber)?.doubleValue, let u = (o["u"] as? NSNumber)?.doubleValue,
                   let t = (o["t"] as? NSNumber)?.doubleValue
             else { return nil }
-            return Sample(profile: p, window: w, resetsAt: r, used: u, at: t)
+            return Sample(account: p, window: w, resetsAt: r, used: u, at: t)
         }
     }
 
@@ -43,9 +44,9 @@ enum UsageHistory {
             UsageWindow.allCases.compactMap { window in
                 guard let w = u[window] else { return nil }
                 let name = window.rawValue
-                let last = existing.last { $0.profile == u.profile.name && $0.window == name }
+                let last = existing.last { $0.account == u.account.key && $0.window == name }
                 let unchanged = last.map { $0.used == w.usedPercent && $0.resetsAt == w.resetsAt.timeIntervalSince1970 } ?? false
-                return unchanged ? nil : Sample(profile: u.profile.name, window: name,
+                return unchanged ? nil : Sample(account: u.account.key, window: name,
                                                 resetsAt: w.resetsAt.timeIntervalSince1970,
                                                 used: w.usedPercent, at: u.observedAt.timeIntervalSince1970)
             }
@@ -54,7 +55,7 @@ enum UsageHistory {
         guard !fresh.isEmpty || kept.count != existing.count else { return existing }
         let all = kept + fresh
         let lines = all.compactMap { s -> String? in
-            let obj: [String: Any] = ["p": s.profile, "w": s.window, "r": Int(s.resetsAt), "u": s.used, "t": Int(s.at)]
+            let obj: [String: Any] = ["p": s.account, "w": s.window, "r": Int(s.resetsAt), "u": s.used, "t": Int(s.at)]
             return (try? JSONSerialization.data(withJSONObject: obj, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
         }
         let text = lines.joined(separator: "\n") + "\n"
@@ -64,14 +65,14 @@ enum UsageHistory {
     }
 
     /// When the window will reach 100% at the recent rate, if that comes before it resets.
-    static func limitETA(profile: Profile, window: UsageWindow, current: RateWindow, samples: [Sample], now: Date) -> Date? {
+    static func limitETA(account: String, window: UsageWindow, current: RateWindow, samples: [Sample], now: Date) -> Date? {
         let r = current.resetsAt.timeIntervalSince1970
         let t = now.timeIntervalSince1970
         // Early in a window a few minutes of work extrapolates wildly; forecast only past halfway.
         guard current.usedPercent >= minUsedForForecast else { return nil }
         let limits = rateSpan(window)
         let recent = samples.filter {
-            $0.profile == profile.name && $0.window == window.rawValue && $0.resetsAt == r && t - $0.at <= limits.lookback
+            $0.account == account && $0.window == window.rawValue && $0.resetsAt == r && t - $0.at <= limits.lookback
         }
         guard let first = recent.min(by: { $0.at < $1.at }) else { return nil }
         let span = t - first.at

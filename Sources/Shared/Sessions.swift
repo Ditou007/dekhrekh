@@ -83,7 +83,7 @@ enum UsageWindow: String, CaseIterable {
 }
 
 struct AccountUsage {
-    let profile: Profile
+    let account: AccountGroup
     let fiveHour: RateWindow?
     let sevenDay: RateWindow?
     let observedAt: Date
@@ -177,27 +177,39 @@ enum SessionReader {
         )
     }
 
-    /// Latest rate-limit snapshot per profile, taken from the freshest statusline write.
     static func readUsage(statusline: StatusFeeds) -> [AccountUsage] {
-        let latest = statusline.values.reduce(into: [Profile: StatusFeed]()) { acc, feed in
-            guard let p = Config.profile(named: feed.widgetProfile ?? ""), feed.rateLimits != nil else { return }
-            if (feed.widgetTs ?? 0) > (acc[p]?.widgetTs ?? -1) { acc[p] = feed }
+        let seen = Accounts.current()
+        return readUsage(statusline: statusline, accounts: Accounts.groups(seen: seen), switchedAt: seen.mapValues(\.since))
+    }
+
+    /// Latest rate-limit snapshot per signed-in account, from the freshest status-line write of any
+    /// profile on that account. A session keeps the limits of the account it last got a reply on, so
+    /// a profile's feeds from before it switched account (`switchedAt`, by profile name) are left out.
+    static func readUsage(statusline: StatusFeeds, accounts: [AccountGroup],
+                          switchedAt: [String: TimeInterval]) -> [AccountUsage] {
+        func group(_ feed: StatusFeed) -> AccountGroup? {
+            guard let name = feed.widgetProfile, (feed.widgetTs ?? 0) >= switchedAt[name] ?? 0 else { return nil }
+            return accounts.first { g in g.profiles.contains { $0.name == name } }
+        }
+        let latest = statusline.values.reduce(into: [String: StatusFeed]()) { acc, feed in
+            guard let g = group(feed), feed.rateLimits != nil else { return }
+            if (feed.widgetTs ?? 0) > (acc[g.key]?.widgetTs ?? -1) { acc[g.key] = feed }
         }
         let costToday = statusline.values.reduce(into: [String: Double]()) { acc, feed in
-            guard let p = feed.widgetProfile, let ts = feed.widgetTs,
+            guard let g = group(feed), let ts = feed.widgetTs,
                   Calendar.current.isDateInToday(Date(timeIntervalSince1970: ts)),
                   let c = feed.cost?.totalCostUsd
             else { return }
-            acc[p, default: 0] += c
+            acc[g.key, default: 0] += c
         }
-        return Config.profiles.compactMap { p in
-            guard let feed = latest[p], let rl = feed.rateLimits else { return nil }
+        return accounts.compactMap { g in
+            guard let feed = latest[g.key], let rl = feed.rateLimits else { return nil }
             return AccountUsage(
-                profile: p,
+                account: g,
                 fiveHour: rl.fiveHour?.rateWindow,
                 sevenDay: rl.sevenDay?.rateWindow,
                 observedAt: Date(timeIntervalSince1970: feed.widgetTs ?? 0),
-                costToday: costToday[p.name] ?? 0
+                costToday: costToday[g.key] ?? 0
             )
         }
     }

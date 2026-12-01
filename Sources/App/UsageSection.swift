@@ -7,8 +7,8 @@ struct UsageSection: View {
         PanelSection {
             SectionLabel(title: "Usage")
             VStack(spacing: 8) {
-                ForEach(Config.profiles, id: \.self) { p in
-                    UsageRow(store: store, profile: p, usage: store.usage.first { $0.profile == p })
+                ForEach(store.accounts, id: \.key) { g in
+                    UsageRow(store: store, account: g, usage: store.usage.first { $0.account.key == g.key })
                 }
             }
             .padding(.horizontal, 6)
@@ -18,13 +18,33 @@ struct UsageSection: View {
 
 private struct UsageRow: View {
     @ObservedObject var store: Store
-    let profile: Profile
+    let account: AccountGroup
     let usage: AccountUsage?
 
     var body: some View {
+        // The account gets a full-width line: emails often share their first letters, so cutting one
+        // to fit the narrow column leaves two accounts that look the same.
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(account.label)
+                    .font(Fonts.bodyMedium)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(account.tags)
+                    .font(Fonts.small)
+                    .foregroundColor(Palette.faint)
+                    .lineLimit(1)
+                    .layoutPriority(-1)
+                Spacer(minLength: 0)
+            }
+            .help("\(account.label): profiles \(account.profiles.map(\.name).joined(separator: ", "))")
+            meters
+        }
+    }
+
+    private var meters: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(profile.title).font(Fonts.bodyMedium)
                 Text(usage.map { "seen \(ago($0.observedAt, now: store.now)) ago" } ?? "no data yet")
                     .font(Fonts.small)
                     .foregroundColor(Palette.faint)

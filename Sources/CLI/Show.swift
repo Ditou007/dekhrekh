@@ -58,7 +58,7 @@ func runShow(query: String, json: Bool) -> Never {
         if Config.messageable(s) {
             print("  message  SendMessage to \"\(peer)\" (from an agent) or `dekhrekh tell \(peer) \"...\"` (from your terminal)")
         } else {
-            print("  message  not reachable with SendMessage: it runs on the \(s.profile.title) profile and this session on \(Config.callerProfile?.title ?? "another"). Ask the user to pass it on, or to run `dekhrekh tell \"\(peer)\" \"...\"` from their terminal.")
+            print("  message  not reachable with SendMessage: it runs on the \(s.profile.name) profile and this session on \(Config.callerProfile?.name ?? "another"). Ask the user to pass it on, or to run `dekhrekh tell \"\(peer)\" \"...\"` from their terminal.")
         }
     }
     if let t = ctx.transcriptPath { print("  log      \(t)") }

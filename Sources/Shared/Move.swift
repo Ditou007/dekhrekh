@@ -29,30 +29,41 @@ enum Move {
         }
     }
 
-    /// How much of the tighter limit is used, if that window has not reset yet. No data counts as 0.
+    /// How much of the tighter limit is used on the profile's account, if that window has not reset
+    /// yet. No data counts as 0.
     static func used(_ p: Profile, _ usage: [AccountUsage], now: Date = Date()) -> Double {
-        guard let u = usage.first(where: { $0.profile == p }) else { return 0 }
+        guard let u = usage.first(where: { $0.account.profiles.contains(p) }) else { return 0 }
         return UsageWindow.allCases.compactMap { u[$0] }.filter { $0.resetsAt > now }.map(\.usedPercent).max() ?? 0
     }
 
     /// Whether this account's limits have been seen. An account that is already out never reports
     /// them (Claude Code only sends them with a successful reply), so unseen can mean full.
     static func seen(_ p: Profile, _ usage: [AccountUsage]) -> Bool {
-        usage.contains { $0.profile == p }
+        usage.contains { $0.account.profiles.contains(p) }
     }
 
-    /// Profiles that can take this session, most headroom first.
-    static func targets(for s: Session, usage: [AccountUsage]) -> [Profile] {
-        Config.profiles
-            .filter { $0 != s.profile && $0.group == s.profile.group }
+    /// Profiles in the session's group that are signed in to the session's own account: moving
+    /// there frees no headroom.
+    static func sameAccount(as s: Session, accounts: [AccountGroup], profiles: [Profile] = Config.profiles) -> [Profile] {
+        let mine = Accounts.group(of: s.profile, in: accounts)?.key
+        return profiles.filter { $0 != s.profile && $0.group == s.profile.group
+            && Accounts.group(of: $0, in: accounts)?.key == mine }
+    }
+
+    /// Profiles on another account that can take this session, most headroom first.
+    static func targets(for s: Session, usage: [AccountUsage], accounts: [AccountGroup] = Accounts.groups(),
+                        profiles: [Profile] = Config.profiles) -> [Profile] {
+        let same = sameAccount(as: s, accounts: accounts, profiles: profiles)
+        return profiles
+            .filter { $0 != s.profile && $0.group == s.profile.group && !same.contains($0) }
             // Seen accounts with room first: an unseen one may be out.
             .sorted { (seen($0, usage) ? 0 : 1, used($0, usage)) < (seen($1, usage) ? 0 : 1, used($1, usage)) }
     }
 
     /// The profile the panel offers, when the session's own account is near a limit and another has room.
-    static func offer(for s: Session, usage: [AccountUsage]) -> Profile? {
+    static func offer(for s: Session, usage: [AccountUsage], accounts: [AccountGroup] = Accounts.groups()) -> Profile? {
         guard !s.isBackground, used(s.profile, usage) >= offerAtUsed,
-              let t = targets(for: s, usage: usage).first, used(t, usage) < offerAtUsed else { return nil }
+              let t = targets(for: s, usage: usage, accounts: accounts).first, used(t, usage) < offerAtUsed else { return nil }
         return t
     }
 
@@ -67,8 +78,17 @@ enum Move {
     /// Runs the move, blocking. `to` nil picks the target with the most headroom.
     static func run(_ s: Session, to: Profile?, statusline: StatusFeeds, usage: [AccountUsage],
                     force: Bool, progress: (String) -> Void) -> Result<Profile, Refusal> {
-        let candidates = targets(for: s, usage: usage)
+        let accounts = Accounts.groups()
+        let candidates = targets(for: s, usage: usage, accounts: accounts)
+        let same = sameAccount(as: s, accounts: accounts)
+        let account = Accounts.label(for: s.profile)
+        if let to, same.contains(to) {
+            return .failure(.noTarget("\(to.name) is signed in to the same account as \(s.profile.name) (\(account)); moving there frees no headroom"))
+        }
         guard let target = to ?? candidates.first else {
+            if !same.isEmpty {
+                return .failure(.noTarget("every other profile in the group \"\(s.profile.group)\" is signed in to \(account), the same account as \(s.profile.name); /login one of them to another account"))
+            }
             return .failure(.noTarget("no other profile shares the group \"\(s.profile.group)\" with \(s.profile.name); set \"group\" in the config"))
         }
         guard candidates.contains(target) else {
@@ -99,7 +119,7 @@ enum Move {
         }
         progress("\(s.name) exited")
         if let err = Handoff.openTab(cwd: s.cwd, command: cmd) { return .failure(.openFailed(err)) }
-        progress("resumed on \(target.title) in a new Ghostty tab")
+        progress("resumed on \(target.name) (\(Accounts.label(for: target))) in a new Ghostty tab")
         return .success(target)
     }
 }

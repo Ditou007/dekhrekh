@@ -30,7 +30,8 @@ tell <session> "<message>"  type a message into that session's Ghostty tab (from
 restore [--dry-run]  reopen, in Ghostty, the Claude sessions open before the last restart
 restart-check    is it safe to restart now? lists busy sessions and running subagents (exit 0 safe, 1 not)
 snapshot         save the open sessions now (the panel also does it every minute)
-claim "<note>"   record what this session is working on (repo, branch, files); --clear removes it
+claim "<note>"   record what this session is working on (repo, branch, files); --clear removes it.
+                 From a subagent: --as <name>. While subagents run, the session itself: --session
 claims           every live session's folder, branch and claim
 
 setup [--dry-run]  connect Claude Code to Dekhrekh: adds the status-line feed and the Notification
@@ -107,7 +108,7 @@ let prs = await prResult
 
 func eta(_ u: AccountUsage, _ window: UsageWindow) -> Date? {
     guard let w = u[window], w.resetsAt > now else { return nil }
-    return UsageHistory.limitETA(profile: u.profile, window: window, current: w, samples: usageSamples, now: now)
+    return UsageHistory.limitETA(account: u.account.key, window: window, current: w, samples: usageSamples, now: now)
 }
 
 // MARK: json
@@ -131,6 +132,7 @@ if asJSON {
                 "context_remaining_pct": s.ctxRemaining.map { $0 as Any } ?? NSNull(),
                 "last_prompt": lastPrompts[s.id].map { $0 as Any } ?? NSNull(),
                 "claim": Claims.read(for: s.id).map { $0.note as Any } ?? NSNull(),
+                "agent_claims": Claims.agents(of: s.id, running: Subagents.running(for: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
                 "asks": Questions.pending(for: s, statusline: statusline).map { $0 as Any } ?? NSNull(),
                 "waiting_on": s.status == .waiting
                     ? WaitReasons.reason(for: s, statusline: statusline).summary as Any : NSNull(),
@@ -140,7 +142,10 @@ if asJSON {
     if sections.contains("usage") {
         out["usage"] = accounts.map { u -> [String: Any] in
             [
-                "profile": u.profile.name,
+                "account": u.account.label,
+                "account_id": u.account.key,
+                "profiles": u.account.profiles.map(\.name),
+                "profile": u.account.profiles[0].name,
                 "five_hour": windowJSON(u.fiveHour, eta: eta(u, .fiveHour)),
                 "seven_day": windowJSON(u.sevenDay, eta: eta(u, .sevenDay)),
                 "observed_at": iso.string(from: u.observedAt),
@@ -264,6 +269,9 @@ if sections.contains("sessions") {
             if let c = Claims.read(for: s.id) {
                 print("    \(cyan("working on: " + oneLine(c.note, max: 90)))")
             }
+            for c in Claims.agents(of: s.id, running: agents) {
+                print("      \(cyan("subagent \(c.agent ?? "?"): " + oneLine(c.note, max: 80)))")
+            }
             if let p = lastPrompts[s.id] {
                 print("    \(dim("> " + oneLine(p, max: 90)))")
             }
@@ -274,9 +282,14 @@ if sections.contains("sessions") {
 if sections.contains("usage") {
     blocks.append {
         header("Usage")
-        for p in Config.profiles {
-            guard let u = accounts.first(where: { $0.profile == p }) else {
-                print("  \(pad(p.title, 12))  \(dim("no data yet"))")
+        let groups = Accounts.groups()
+        // pad() truncates at its width, so leave one column past the longest value.
+        let width = max(12, (groups.map(\.label.count).max() ?? 0) + 1)
+        let tagWidth = (groups.map(\.tags.count).max() ?? 0) + 1
+        for g in groups {
+            let label = pad(g.label, width) + dim(pad(g.tags, tagWidth))
+            guard let u = accounts.first(where: { $0.account.key == g.key }) else {
+                print("  \(label)  \(dim("no data yet"))")
                 continue
             }
             func w(_ window: UsageWindow) -> String {
@@ -287,7 +300,7 @@ if sections.contains("usage") {
                 if let e = eta(u, window) { return colored + amber(" (limit ~\(clockTime(e)), resets \(until(x.resetsAt, now: now)))") }
                 return colored + dim(" (resets \(until(x.resetsAt, now: now)))")
             }
-            print("  \(pad(p.title, 12))  \(w(.fiveHour))   \(w(.sevenDay))   \(dim("seen \(ago(u.observedAt, now: now)) ago" + (u.costToday > 0 ? String(format: "   $%.2f in sessions active today (API prices)", u.costToday) : "")))")
+            print("  \(label)  \(w(.fiveHour))   \(w(.sevenDay))   \(dim("seen \(ago(u.observedAt, now: now)) ago" + (u.costToday > 0 ? String(format: "   $%.2f in sessions active today (API prices)", u.costToday) : "")))")
         }
     }
 }

@@ -134,11 +134,13 @@ private struct SessionRow: View {
 
     private func moveButton(to target: Profile) -> some View {
         let seen = Move.seen(target, store.usage)
-        let help = "\(session.profile.title) is near its usage limit. Exits this session and resumes the same conversation on \(target.title) in a new Ghostty tab, same folder, model and effort. Only when the session is between turns."
-        return Button("Continue on \(target.title)" + (seen ? "" : " (limits not seen)")) { store.move(session, to: target) }
+        let mine = store.accountLabel(session.profile)
+        let theirs = store.accountLabel(target)
+        let help = "\(mine) is near its usage limit. Exits this session and resumes the same conversation on the \(target.name) profile (\(theirs)) in a new Ghostty tab, same folder, model and effort. Only when the session is between turns."
+        return Button("Continue on \(theirs)" + (seen ? "" : " (limits not seen)")) { store.move(session, to: target) }
             .controlSize(.small)
             .padding(.leading, 20)
-            .help(help + (seen ? "" : " \(target.title) has not reported its limits yet; an account that is already out never does, so check it has room."))
+            .help(help + (seen ? "" : " \(theirs) has not reported its limits yet; an account that is already out never does, so check it has room."))
     }
 }
 

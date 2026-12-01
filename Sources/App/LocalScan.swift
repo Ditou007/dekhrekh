@@ -23,6 +23,7 @@ struct LocalScan {
     let subagents: [String: [RunningSubagent]]
     let questions: [String: String]
     let waitReasons: [String: WaitReason]
+    let accounts: [AccountGroup]
     let usage: [AccountUsage]
     let samples: [UsageHistory.Sample]
     let memory: SystemMemory
@@ -34,7 +35,9 @@ struct LocalScan {
     static func run(_ input: Input) -> LocalScan {
         let statusline = SessionReader.readStatusline()
         let sessions = SessionReader.readSessions(statusline: statusline)
-        let usage = SessionReader.readUsage(statusline: statusline)
+        let seen = Accounts.current()
+        let accounts = Accounts.groups(seen: seen)
+        let usage = SessionReader.readUsage(statusline: statusline, accounts: accounts, switchedAt: seen.mapValues(\.since))
 
         var macState: MacState?
         var restorable: Reading<SessionSnapshot?>?
@@ -61,6 +64,7 @@ struct LocalScan {
             waitReasons: sessions.filter { $0.status == .waiting }.reduce(into: [:]) { acc, s in
                 acc[s.id] = WaitReasons.reason(for: s, statusline: statusline)
             },
+            accounts: accounts,
             usage: usage,
             samples: UsageHistory.record(usage, existing: input.samples),
             memory: MemoryReader.system(),

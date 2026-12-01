@@ -90,22 +90,22 @@ check(!TranscriptReader.isHumanPrompt("   "), "blank")
 do {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let resets = now.addingTimeInterval(3 * 3600)
-    let sample = UsageHistory.Sample(profile: "work", window: UsageWindow.fiveHour.rawValue,
+    let sample = UsageHistory.Sample(account: "work", window: UsageWindow.fiveHour.rawValue,
                                      resetsAt: resets.timeIntervalSince1970, used: 60,
                                      at: now.timeIntervalSince1970 - 1200)
     // 10 points in 20 minutes; 30 points left: one hour.
-    let eta = UsageHistory.limitETA(profile: profile, window: .fiveHour,
+    let eta = UsageHistory.limitETA(account: "work", window: .fiveHour,
                                     current: RateWindow(usedPercent: 70, resetsAt: resets), samples: [sample], now: now)
     equal(eta.map { Int($0.timeIntervalSince(now)) }, 3600, "linear forecast")
 
-    let early = UsageHistory.limitETA(profile: profile, window: .fiveHour,
+    let early = UsageHistory.limitETA(account: "work", window: .fiveHour,
                                       current: RateWindow(usedPercent: 40, resetsAt: resets), samples: [sample], now: now)
     check(early == nil, "no forecast below half used")
 
     let soonReset = now.addingTimeInterval(1800)
     let resetFirst = UsageHistory.limitETA(
-        profile: profile, window: .fiveHour, current: RateWindow(usedPercent: 70, resetsAt: soonReset),
-        samples: [UsageHistory.Sample(profile: "work", window: "5h", resetsAt: soonReset.timeIntervalSince1970,
+        account: "work", window: .fiveHour, current: RateWindow(usedPercent: 70, resetsAt: soonReset),
+        samples: [UsageHistory.Sample(account: "work", window: "5h", resetsAt: soonReset.timeIntervalSince1970,
                                       used: 60, at: now.timeIntervalSince1970 - 1200)],
         now: now)
     check(resetFirst == nil, "no forecast when the window resets first")
@@ -216,6 +216,145 @@ do {
     check(relay.contains("\"web (cont.)\""), "relay names the new session")
     check(relay.hasSuffix("end your turn with the line \"\(Handoff.relayDoneLine)\" and do nothing else."),
           "relay ends with the done line")
+}
+
+// MARK: Accounts
+
+do {
+    let a1 = SignedInAccount(uuid: "u-1", email: "a@x.io")
+    equal(Accounts.parse(Data(#"{"oauthAccount": {"emailAddress": "a@x.io", "accountUuid": "u-1"}, "other": 1}"#.utf8)),
+          .signedIn(a1), "email and uuid")
+    equal(Accounts.parse(Data(#"{"oauthAccount": {"emailAddress": "a@x.io"}}"#.utf8)),
+          .signedIn(SignedInAccount(uuid: "a@x.io", email: "a@x.io")), "no uuid: the email keys the account")
+    equal(Accounts.parse(Data(#"{"numStartups": 3}"#.utf8)), .signedOut, "no oauthAccount: signed out")
+    equal(Accounts.parse(Data(#"{"numStartups": 3, "oauth"#.utf8)), .unreadable, "caught mid-write")
+
+    // What was seen before, folded with a new read.
+    let a2 = SignedInAccount(uuid: "u-2", email: "b@x.io")
+    equal(Accounts.update(nil, with: .signedIn(a1), now: 500), Accounts.Seen(account: a1, since: 0),
+          "first sighting: existing feeds count")
+    let seen1 = Accounts.Seen(account: a1, since: 0)
+    equal(Accounts.update(seen1, with: .signedIn(a1), now: 500), seen1, "same account: unchanged")
+    equal(Accounts.update(seen1, with: .signedIn(a2), now: 500), Accounts.Seen(account: a2, since: 500),
+          "after /login: a new account from now")
+    equal(Accounts.update(seen1, with: .unreadable, now: 500), seen1, "an unreadable read keeps the last account")
+    equal(Accounts.update(seen1, with: .signedOut, now: 500), Accounts.Seen(account: nil, since: 500), "signed out")
+
+    // Where .claude.json lives.
+    let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("acct-\(UUID().uuidString)")
+    let dotClaude = home.appendingPathComponent(".claude")
+    try! FileManager.default.createDirectory(at: dotClaude, withIntermediateDirectories: true)
+    let beside = home.appendingPathComponent(".claude.json")
+    let inside = dotClaude.appendingPathComponent(".claude.json")
+    equal(Accounts.configFile(claudeDir: URL(fileURLWithPath: "/tmp/claude"), home: home).path, "/tmp/claude/.claude.json",
+          "CLAUDE_CONFIG_DIR keeps it inside")
+    try! Data("{}".utf8).write(to: beside)
+    equal(Accounts.configFile(claudeDir: dotClaude, home: home), beside, "~/.claude: the file in the home folder")
+    try! Data("{}".utf8).write(to: inside)
+    try! FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: inside.path)
+    equal(Accounts.configFile(claudeDir: dotClaude, home: home), beside, "a leftover file inside ~/.claude is ignored")
+    try! FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: inside.path)
+    equal(Accounts.configFile(claudeDir: dotClaude, home: home), inside, "unless it is the one written last")
+    try? FileManager.default.removeItem(at: home)
+
+    let work = Profile(name: "work", title: "Work", tag: "WRK", claudeDir: URL(fileURLWithPath: "/tmp/w"),
+                      launch: "claude", group: "work")
+    let alt = Profile(name: "alt", title: "Alt", tag: "ALT", claudeDir: URL(fileURLWithPath: "/tmp/m"),
+                      launch: "claude --m", group: "work")
+    let other = Profile(name: "other", title: "Other", tag: "OTH", claudeDir: URL(fileURLWithPath: "/tmp/o"),
+                        launch: "claude --o", group: "work")
+    let shared = SignedInAccount(uuid: "u-1", email: "me@work.io")
+    let seen = ["work": Accounts.Seen(account: shared, since: 0), "alt": Accounts.Seen(account: shared, since: 0)]
+    let groups = Accounts.groups([work, alt, other], seen: seen)
+    equal(groups.map(\.key), ["u-1", "profile:other"], "two profiles on one account make one group")
+    equal(groups.map(\.label), ["me@work.io", "Other"], "label is the signed-in email; the title only as a fallback")
+    equal(groups[0].tags, "WRK, ALT", "both profiles listed under the account")
+
+    var relogged = seen
+    relogged["work"] = Accounts.Seen(account: SignedInAccount(uuid: "u-2", email: "new@work.io"), since: 100)
+    equal(Accounts.groups([work, alt, other], seen: relogged).map(\.label), ["new@work.io", "me@work.io", "Other"],
+          "after /login the label follows the account")
+
+    func feed(_ profile: String, used: Double, ts: Double, cost: Double) -> StatusFeed {
+        let json = """
+        {"session_id": "\(UUID().uuidString)", "widget_profile": "\(profile)", "widget_ts": \(ts),
+         "cost": {"total_cost_usd": \(cost)},
+         "rate_limits": {"five_hour": {"used_percentage": \(used), "resets_at": 4000000000}}}
+        """
+        return StatusFeed.decode(Data(json.utf8))!
+    }
+    func feeds(_ list: [StatusFeed]) -> StatusFeeds { Dictionary(uniqueKeysWithValues: list.map { ($0.sessionId, $0) }) }
+    let now = Date().timeIntervalSince1970
+    let usage = SessionReader.readUsage(
+        statusline: feeds([feed("work", used: 54, ts: now - 60, cost: 1), feed("alt", used: 61, ts: now, cost: 2),
+                           feed("other", used: 10, ts: now, cost: 4)]),
+        accounts: groups, switchedAt: [:])
+    equal(usage.count, 2, "one usage line per account")
+    equal(usage.first?.account.key, "u-1", "the shared account")
+    equal(usage.first?.fiveHour?.usedPercent, 61, "the freshest feed from either profile wins")
+    equal(usage.first?.costToday, 3, "cost adds up across the account's profiles")
+
+    // work switched to alt's account 10 minutes ago; an idle session there still holds
+    // the old account's limits but redrew its status line a moment ago.
+    let afterLogin = SessionReader.readUsage(
+        statusline: feeds([feed("work", used: 90, ts: now, cost: 7), feed("alt", used: 40, ts: now - 30, cost: 2)]),
+        accounts: groups, switchedAt: ["work": now - 600])
+    equal(afterLogin.first?.fiveHour?.usedPercent, 90, "a feed written after the switch counts")
+    let stale = SessionReader.readUsage(
+        statusline: feeds([feed("work", used: 90, ts: now - 900, cost: 7), feed("alt", used: 40, ts: now - 30, cost: 2)]),
+        accounts: groups, switchedAt: ["work": now - 600])
+    equal(stale.first?.fiveHour?.usedPercent, 40, "a feed from before the switch is the old account's: left out")
+    equal(stale.first?.costToday, 2, "and so is its cost")
+
+    let s = Session(id: "s1", pid: 1, name: "x", peerName: nil, cwd: "/tmp", profile: work, status: .idle,
+                    isBackground: false, statusSince: Date(), ctxRemaining: nil)
+    equal(Move.targets(for: s, usage: usage, accounts: groups, profiles: [work, alt, other]).map(\.name), ["other"],
+          "a profile on the same account is not a move target")
+    equal(Move.sameAccount(as: s, accounts: groups, profiles: [work, alt, other]).map(\.name), ["alt"],
+          "same-account profiles are named for the refusal")
+    equal(Move.used(alt, usage), 61, "a profile's usage is its account's")
+}
+
+// MARK: Claims
+
+do {
+    func parse(_ args: [String]) -> ClaimArgs? { if case .success(let a) = ClaimArgs.parse(args) { return a }; return nil }
+    equal(parse(["mac-widget:", "main"])?.note, "mac-widget: main", "a plain claim")
+    equal(parse(["--as", "builder-1", "api work"]), ClaimArgs(note: "api work", agent: "builder-1"), "--as <name>")
+    equal(parse(["--as=builder 1", "x"])?.agent, "builder-1", "--as=<name>, unsafe characters replaced")
+    equal(parse(["--as", "probe", "--clear"]), ClaimArgs(clear: true, agent: "probe"), "clear a subagent's claim")
+    equal(parse(["--session", "--clear"]), ClaimArgs(clear: true, session: true), "clear the session's own claim")
+    equal(parse([]), nil, "no note")
+    equal(parse(["--as"]), nil, "--as with no name")
+    equal(parse(["--as", "../..", "x"]), nil, "--as with no usable characters")
+    equal(parse(["--as", "--clear"]), nil, "--as does not take a flag as its name")
+    equal(parse(["--sesion", "x"]), nil, "a mistyped option is refused, not dropped")
+    equal(parse(["--as", "Builder", "x"])?.agent, "builder", "names are lower case")
+    equal(parse(["--as", "a", "--session", "x"]), nil, "--as and --session together")
+
+    let busy = [RunningSubagent(agentId: "a1", description: "Build API", lastActive: Date())]
+    check(ambiguousClaim(parse(["x"])!, runningSubagents: busy) != nil, "a plain claim is refused while subagents run")
+    check(ambiguousClaim(parse(["--clear"])!, runningSubagents: busy) != nil, "and so is a plain --clear")
+    check(ambiguousClaim(parse(["x"])!, runningSubagents: []) == nil, "a plain claim works with no subagents")
+    check(ambiguousClaim(parse(["--as", "b", "x"])!, runningSubagents: busy) == nil, "--as works while subagents run")
+    check(ambiguousClaim(parse(["--session", "x"])!, runningSubagents: busy) == nil, "--session works while subagents run")
+
+    let sid = "test-\(UUID().uuidString)"
+    try! Claims.write(Claim(sessionId: sid, note: "parent", cwd: "/tmp", branch: "main", at: Date()))
+    try! Claims.write(Claim(sessionId: sid, agent: "b1", note: "child one", cwd: "/tmp", branch: nil, at: Date()))
+    try! Claims.write(Claim(sessionId: sid, agent: "b2", note: "child two", cwd: "/tmp", branch: nil, at: Date().addingTimeInterval(1)))
+    equal(Claims.read(for: sid)?.note, "parent", "a subagent's claim leaves the session's alone")
+    equal(Claims.agents(of: sid).map(\.note), ["child one", "child two"], "subagent claims listed under the session")
+    Claims.clear(sid, agent: "b1")
+    equal(Claims.read(for: sid)?.note, "parent", "a subagent's --clear leaves the session's claim")
+    equal(Claims.agents(of: sid).map(\.agent), ["b2"], "and only clears its own")
+    Claims.clear(sid)
+    equal(Claims.read(for: sid)?.note, nil, "the session's own clear")
+    equal(Claims.agents(of: sid).count, 1, "leaves its subagents' claims")
+    let running = [RunningSubagent(agentId: "a1", description: "b2", lastActive: Date())]
+    equal(Claims.agents(of: sid, running: running).count, 1, "listed while subagents run")
+    equal(Claims.agents(of: sid, running: []).count, 0, "none running: left-over claims are not listed")
+    equal(Claims.agents(of: sid).count, 0, "and are removed")
 }
 
 print(failures == 0 ? "ok: \(checks) checks passed" : "\(failures) of \(checks) checks failed")
