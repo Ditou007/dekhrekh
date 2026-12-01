@@ -41,8 +41,8 @@ struct AccountMap {
     let sessionKeys: [String: String]
     /// What was last worked out for each session while it ran, for feeds of ended sessions.
     var ended: [String: Accounts.RecordedSession] = [:]
-    /// Live sessions that have not had a reply since their own `/login`: their feed still holds the
-    /// previous account's limits.
+    /// Live sessions whose feed may hold another account's limits: no reply yet since their own
+    /// `/login`, or not placeable on either side of an unobserved switch.
     var unconfirmed: Set<String> = []
     /// Each profile's switches, for feeds of sessions never seen running.
     var histories: [String: [AccountSwitch]] = [:]
@@ -71,7 +71,8 @@ struct AccountMap {
     /// for it once it has ended, else its profile's at the time of the write. Nil for a feed whose
     /// limits may still be a previous account's.
     func key(of feed: StatusFeed) -> String? {
-        if let k = sessionKeys[feed.sessionId] { return unconfirmed.contains(feed.sessionId) ? nil : k }
+        if unconfirmed.contains(feed.sessionId) { return nil }
+        if let k = sessionKeys[feed.sessionId] { return k }
         if let r = ended[feed.sessionId] { return r.replied ? r.account.uuid : nil }
         guard let name = feed.widgetProfile else { return nil }
         let at = histories[name]?.last { $0.since <= feed.widgetTs ?? 0 }
@@ -272,9 +273,9 @@ enum Accounts {
     static func place(_ s: Session, started: TimeInterval, history: [AccountSwitch], recorded: RecordedSession?,
                       facts: TranscriptFacts?, profileLogins: [TimeInterval]) -> Placement? {
         if let rec = recorded {
-            let later = (facts?.logins ?? []).filter { $0 > rec.at }
+            let later = (facts?.logins ?? []).filter { $0 > rec.since + loginSlack }
             guard !later.isEmpty else { return Placement(account: rec.account, since: rec.since, byLogin: rec.byLogin) }
-            return place(startedAt: rec.at, logins: later, history: history, profileLogins: profileLogins)
+            return place(startedAt: rec.since, logins: later, history: history, profileLogins: profileLogins)
         }
         // With nothing recorded, a login is only visible in the current transcript; one that does not
         // reach back to the process start may have lost it to /clear.
@@ -292,14 +293,16 @@ enum Accounts {
             acc[p.name] = update(stored.profiles[p.name] ?? ProfileState(switches: [], checked: nil), with: read(p), now: now)
         }
         let histories = states.mapValues(\.switches)
-        // Transcripts are read only for sessions whose profile changed account since they started
-        // (or since their process was last placed), and for ones still waiting for their first reply
-        // after a /login: otherwise nothing in them can matter.
+        // Transcripts are read only where a login could matter: the profile changed account since the
+        // session was placed, the session is on another account than its profile (a /login there
+        // to the profile's account causes no switch), or it still waits for its first reply after one.
         let facts = sessions.reduce(into: [String: TranscriptFacts]()) { acc, s in
             guard let history = histories[s.profile.name], let started = s.startedAt?.timeIntervalSince1970 else { return }
-            let from = processKey(s).flatMap { stored.processes[$0]?.at } ?? started
+            let rec = processKey(s).flatMap { stored.processes[$0] }
+            let from = rec?.since ?? started
+            let elsewhere = rec.map { $0.account.uuid != history.last?.account?.uuid } ?? false
             let awaitingReply = stored.sessions[s.id].map { !$0.replied } ?? false
-            guard history.contains(where: { $0.since > from }) || awaitingReply,
+            guard history.contains(where: { $0.since > from }) || elsewhere || awaitingReply,
                   let path = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return }
             acc[s.id] = Self.facts(transcript: path)
         }
@@ -313,10 +316,19 @@ enum Accounts {
                               profileLogins: profileLogins[s.profile.name] ?? [])
         }
         // A feed carries the limits of the last reply; after a /login, until the first reply on the
-        // new account, they are still the old account's.
+        // new account, they are still the old account's. Without a fresh read, what was found last
+        // time still holds.
         func replied(_ s: Session, _ p: Placement) -> Bool {
-            !p.byLogin || (facts[s.id]?.lastReply.map { $0 > p.since } ?? false)
+            guard p.byLogin else { return true }
+            if let f = facts[s.id] { return f.lastReply.map { $0 > p.since } ?? false }
+            guard let old = stored.sessions[s.id], old.account == p.account, old.since == p.since else { return false }
+            return old.replied
         }
+        // A session that cannot be placed, in a profile that is signed in, may be on another account
+        // than the profile's: its limits are not counted under either.
+        let unplaced = Set(sessions.filter { s in
+            placements[s.id] == nil && s.startedAt != nil && histories[s.profile.name]?.last?.account != nil
+        }.map(\.id))
         let byProcess = sessions.reduce(into: [String: Placement]()) { acc, s in
             if let k = processKey(s), let p = placements[s.id] { acc[k] = p }
         }
@@ -332,7 +344,7 @@ enum Accounts {
         var m = map(profiles: profiles, histories: histories, sessions: sessions,
                     sessionAccounts: placements.mapValues { Optional($0.account) })
         m.ended = ended
-        m.unconfirmed = Set(bySession.filter { !$0.value.1 }.keys)
+        m.unconfirmed = Set(bySession.filter { !$0.value.1 }.keys).union(unplaced)
         return m
     }
 

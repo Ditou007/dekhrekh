@@ -432,6 +432,118 @@ do {
     check(Move.handoffNote(for: sess("as", alt), usage: usageAB, accounts: mixed) == nil, "no note when they match")
 }
 
+// MARK: Accounts, end to end
+
+do {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("e2e-\(UUID().uuidString)")
+    let fm = FileManager.default
+    let now = Date().timeIntervalSince1970
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let tag = UUID().uuidString.prefix(8)
+    let x = SignedInAccount(uuid: "x-\(tag)", email: "x@e2e.io")
+    let y = SignedInAccount(uuid: "y-\(tag)", email: "y@e2e.io")
+
+    func profile(_ name: String, on a: SignedInAccount) -> Profile {
+        let dir = root.appendingPathComponent(name)
+        try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let p = Profile(name: "\(name)-\(tag)", title: name, tag: "", claudeDir: dir, launch: "claude", group: "")
+        signIn(p, a)
+        return p
+    }
+    func signIn(_ p: Profile, _ a: SignedInAccount) {
+        let json = #"{"oauthAccount": {"accountUuid": "\#(a.uuid)", "emailAddress": "\#(a.email!)"}}"#
+        try! Data(json.utf8).write(to: p.claudeDir.appendingPathComponent(".claude.json"))
+    }
+    func append(_ t: URL, _ o: [String: Any]) {
+        let line = String(decoding: try! JSONSerialization.data(withJSONObject: o, options: .withoutEscapingSlashes), as: UTF8.self) + "\n"
+        if !fm.fileExists(atPath: t.path) { fm.createFile(atPath: t.path, contents: nil) }
+        let h = try! FileHandle(forWritingTo: t)
+        h.seekToEndOfFile()
+        h.write(Data(line.utf8))
+        h.closeFile()
+    }
+    func at(_ t: Double) -> String { iso.string(from: Date(timeIntervalSince1970: t)) }
+    let login = "<local-command-stdout>Login successful</local-command-stdout>"
+    func session(_ id: String, _ p: Profile, pid: Int32, started: Double) -> Session {
+        Session(id: id, pid: pid, name: id, peerName: nil, cwd: "/tmp", profile: p, status: .idle, isBackground: false,
+                statusSince: Date(), ctxRemaining: nil, startedAt: Date(timeIntervalSince1970: started))
+    }
+    func feedFor(_ s: Session, transcript: URL, used: Double) -> StatusFeeds {
+        let json = """
+        {"session_id": "\(s.id)", "transcript_path": "\(transcript.path)", "widget_profile": "\(s.profile.name)",
+         "widget_ts": \(Date().timeIntervalSince1970), "rate_limits": {"five_hour": {"used_percentage": \(used), "resets_at": 4000000000}}}
+        """
+        return [s.id: StatusFeed.decode(Data(json.utf8))!]
+    }
+    let stateFile = Config.stateDir.appendingPathComponent("accounts.json")
+    func seed(_ edit: (inout Accounts.State) -> Void) {
+        var st = (try? Data(contentsOf: stateFile)).map(Accounts.decodeState) ?? Accounts.State(profiles: [:])
+        edit(&st)
+        try! fm.createDirectory(at: Config.stateDir, withIntermediateDirectories: true)
+        try! Accounts.encodeState(st)!.write(to: stateFile)
+    }
+    func used(_ st: StatusFeeds, _ m: AccountMap) -> [Double?] { SessionReader.readUsage(statusline: st, accounts: m).map { $0.fiveHour?.usedPercent } }
+
+    // A session runs /login, gets a reply, and then the panel keeps polling.
+    let p = profile("login", on: x)
+    let t = root.appendingPathComponent("s.jsonl")
+    append(t, ["type": "user", "message": ["content": "hi"], "timestamp": at(now - 1000)])
+    let s = session("e2e-s-\(tag)", p, pid: 999_001, started: now - 1000)
+    let st = feedFor(s, transcript: t, used: 55)
+    equal(Accounts.map(profiles: [p], sessions: [s], statusline: st).label(of: s), "x@e2e.io", "starts on the profile's account")
+    append(t, ["type": "system", "subtype": "local_command", "content": login, "timestamp": at(now)])
+    signIn(p, y)
+    let afterLogin = Accounts.map(profiles: [p], sessions: [s], statusline: st)
+    equal(afterLogin.label(of: s), "y@e2e.io", "its /login moves it")
+    equal(used(st, afterLogin), [], "no reply yet: its feed is still the old account's")
+    append(t, ["type": "assistant", "message": ["content": "ok"], "timestamp": at(now + 1)])
+    equal(used(st, Accounts.map(profiles: [p], sessions: [s], statusline: st)), [55], "after the reply it counts")
+    let saved = try? Data(contentsOf: stateFile)
+    let polls = (0..<3).map { _ in used(st, Accounts.map(profiles: [p], sessions: [s], statusline: st)) }
+    equal(polls, [[55], [55], [55]], "steady polling gives the same answer every time")
+    equal(try? Data(contentsOf: stateFile), saved, "and does not rewrite the state file")
+
+    // Profile on y; session b stayed on x and was recorded long ago; now b runs /login to y, which
+    // changes nothing in .claude.json.
+    let q = profile("stay", on: y)
+    let tb = root.appendingPathComponent("b.jsonl")
+    let b = session("e2e-b-\(tag)", q, pid: 999_002, started: now - 4000)
+    seed { st in
+        st.profiles[q.name] = Accounts.ProfileState(
+            switches: [AccountSwitch(account: x, since: 0), AccountSwitch(account: y, since: now - 3000, after: now - 3001)],
+            checked: now)
+        st.processes[Accounts.processKey(b)!] = Accounts.RecordedSession(account: x, since: now - 4000, byLogin: false,
+                                                                          replied: true, at: now)
+    }
+    append(tb, ["type": "user", "message": ["content": "hi"], "timestamp": at(now - 4000)])
+    append(tb, ["type": "system", "subtype": "local_command", "content": login, "timestamp": at(now - 10)])
+    append(tb, ["type": "assistant", "message": ["content": "ok"], "timestamp": at(now - 5)])
+    let stb = feedFor(b, transcript: tb, used: 40)
+    let mb = Accounts.map(profiles: [q], sessions: [b], statusline: stb)
+    equal(mb.label(of: b), "y@e2e.io", "a /login to the profile's own account is seen, however old the record")
+    equal(used(stb, mb), [40], "and its limits count there")
+    check(mb.splitProfiles.isEmpty, "the profile is no longer split")
+
+    // Dekhrekh was not running from now-1000 to now-100, while the profile moved from x to y; c
+    // started in that gap.
+    let r = profile("gap", on: y)
+    let tc = root.appendingPathComponent("c.jsonl")
+    let c = session("e2e-c-\(tag)", r, pid: 999_003, started: now - 500)
+    seed { st in
+        st.profiles[r.name] = Accounts.ProfileState(
+            switches: [AccountSwitch(account: x, since: 0), AccountSwitch(account: y, since: now - 100, after: now - 1000)],
+            checked: now - 100)
+    }
+    append(tc, ["type": "user", "message": ["content": "hi"], "timestamp": at(now - 500)])
+    let stc = feedFor(c, transcript: tc, used: 88)
+    let mc = Accounts.map(profiles: [r], sessions: [c], statusline: stc)
+    equal(mc.label(of: c), "y@e2e.io", "a session that cannot be placed keeps the profile's label")
+    equal(used(stc, mc), [], "but its limits are not counted under the profile's account")
+
+    try? fm.removeItem(at: root)
+}
+
 // MARK: Claims
 
 do {

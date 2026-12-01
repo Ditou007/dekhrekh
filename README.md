@@ -116,6 +116,11 @@ its transcript, against the history of its profile's `.claude.json` (kept in the
 `accounts.json`), and counts its usage there. When that cannot be read it falls back to the
 profile's current account, then to `title`.
 
+It only sees switches while it runs (the panel, or any `dekhrekh` command). On its first run every
+running session is taken to be on its profile's current account. A session it cannot place, one
+that started while a switch went unobserved, keeps the profile's label but its limits are not
+counted until it can be.
+
 All of these work, with or without a config file:
 
 - **One profile** (`~/.claude`, or `CLAUDE_CONFIG_DIR` set to anything): one usage line per account
