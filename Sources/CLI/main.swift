@@ -99,7 +99,9 @@ let accountMap = sections.contains("usage")
     ? Accounts.map(sessions: SessionReader.readSessions(statusline: statusline, includeStale: true), statusline: statusline)
     : nil
 let accounts = accountMap.map { SessionReader.readUsage(statusline: statusline, accounts: $0) } ?? []
-let sessionAccounts = sections.contains("sessions") ? (accountMap ?? Accounts.map(sessions: sessions, statusline: statusline)) : nil
+let sessionAccounts = sections.contains("sessions")
+    ? (accountMap ?? Accounts.map(sessions: SessionReader.readSessions(statusline: statusline, includeStale: true), statusline: statusline))
+    : nil
 let sysMem = sections.contains("mem") ? MemoryReader.system() : nil
 let apps = sections.contains("mem") ? MemoryReader.topApps(limit: Config.topAppsLimit) : []
 async let ciResults: [RepoCI] = sections.contains("ci") ? CIClient().fetchAll() : []
@@ -136,7 +138,9 @@ if asJSON {
                 "context_remaining_pct": s.ctxRemaining.map { $0 as Any } ?? NSNull(),
                 "last_prompt": lastPrompts[s.id].map { $0 as Any } ?? NSNull(),
                 "claim": Claims.read(for: s.id).map { $0.note as Any } ?? NSNull(),
-                "agent_claims": Claims.agents(of: s.id, running: Subagents.running(for: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
+                "account": sessionAccounts.map { $0.label(of: s) as Any } ?? NSNull(),
+                "account_id": sessionAccounts.map { $0.key(of: s) as Any } ?? NSNull(),
+                "agent_claims": Claims.agents(of: s.id, running: Claims.claimHolders(of: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
                 "asks": Questions.pending(for: s, statusline: statusline).map { $0 as Any } ?? NSNull(),
                 "waiting_on": s.status == .waiting
                     ? WaitReasons.reason(for: s, statusline: statusline).summary as Any : NSNull(),
@@ -273,7 +277,7 @@ if sections.contains("sessions") {
             if let c = Claims.read(for: s.id) {
                 print("    \(cyan("working on: " + oneLine(c.note, max: 90)))")
             }
-            for c in Claims.agents(of: s.id, running: agents) {
+            for c in Claims.agents(of: s.id, running: Claims.claimHolders(of: s, statusline: statusline)) {
                 print("      \(cyan("subagent \(c.agent ?? "?"): " + oneLine(c.note, max: 80)))")
             }
             if let p = lastPrompts[s.id] {

@@ -231,27 +231,55 @@ do {
 
     // A profile's history of switches.
     let a2 = SignedInAccount(uuid: "u-2", email: "b@x.io")
-    let first = Accounts.update([], with: .signedIn(a1), now: 500)
-    equal(first, [AccountSwitch(account: a1, since: 0)], "first sighting: counts from the start")
-    equal(Accounts.update(first, with: .signedIn(a1), now: 600), first, "same account: no new entry")
-    let switched = Accounts.update(first, with: .signedIn(a2), now: 700)
-    equal(switched, [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 700)], "a switch is added")
+    let empty = Accounts.ProfileState(switches: [], checked: nil)
+    let first = Accounts.update(empty, with: .signedIn(a1), now: 500)
+    equal(first.switches, [AccountSwitch(account: a1, since: 0)], "first sighting: counts from the start")
+    equal(Accounts.update(first, with: .signedIn(a1), now: 510).checked, 500, "an unchanged read within 30 s is not re-saved")
+    let later = Accounts.update(first, with: .signedIn(a1), now: 600)
+    equal(later.checked, 600, "and is after that")
+    let switched = Accounts.update(later, with: .signedIn(a2), now: 700)
+    equal(switched.switches.last, AccountSwitch(account: a2, since: 700, after: 600),
+          "a switch is placed between the last read and this one")
     equal(Accounts.update(switched, with: .unreadable, now: 800), switched, "an unreadable read changes nothing")
-    equal(Accounts.update(switched, with: .signedOut, now: 800).last, AccountSwitch(account: nil, since: 800), "signed out")
-    let long = (1...30).reduce(first) { h, i in
-        Accounts.update(h, with: .signedIn(SignedInAccount(uuid: "u-\(i % 2 + 1)", email: nil)), now: Double(1000 + i))
+    equal(Accounts.update(switched, with: .signedOut, now: 800).switches.last?.account, nil, "signed out")
+    let long = (1...30).reduce(first) { st, i in
+        Accounts.update(st, with: .signedIn(SignedInAccount(uuid: "u-\(i % 2 + 1)", email: nil)), now: Double(1000 + i * 60))
     }
-    equal(long.count, Accounts.maxHistory, "history is capped")
+    equal(long.switches.count, Accounts.maxHistory, "history is capped")
 
-    // Which account a session runs on.
-    let history = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 1000)]
+    // Which account a session runs on. The switch to a2 was seen at 1000, the last read before it at 990.
+    let history = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 1000, after: 990)]
     equal(Accounts.account(startedAt: 500, logins: [], history: history), a1, "started before the switch: keeps the old account")
     equal(Accounts.account(startedAt: 1500, logins: [], history: history), a2, "started after it: the new one")
-    equal(Accounts.account(startedAt: 500, logins: [990], history: history), a2, "its own /login caused the switch")
+    equal(Accounts.account(startedAt: 500, logins: [995], history: history), a2, "its own /login caused the switch")
     equal(Accounts.account(startedAt: 500, logins: [600], history: history), a1,
-          "a /login long before someone else's switch is not that switch")
+          "a /login to the account it had, before someone else's switch, keeps it")
     equal(Accounts.account(startedAt: 1500, logins: [100], history: history), a2, "logins before the start do not count")
     equal(Accounts.account(startedAt: 500, logins: [], history: []), nil, "no history: unknown")
+
+    // Nothing was watching from 10:00 to 10:30 (36000 to 37800); B logged in to a2 at 10:00, C started at 10:05.
+    let late = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 37800, after: 36000)]
+    equal(Accounts.account(startedAt: 30000, logins: [36010], history: late), a2,
+          "a login inside an unobserved switch is that switch, however late it was seen")
+    equal(Accounts.account(startedAt: 36300, logins: [], history: late), nil,
+          "a session started while the switch was unobserved is unknown, not pinned to the old account")
+    equal(Accounts.account(startedAt: 30000, logins: [], history: late), a1, "one started before it keeps the old account")
+
+    // The state file, including the formats earlier builds wrote.
+    let state = Accounts.State(profiles: ["p": Accounts.ProfileState(switches: late, checked: 37800)],
+                               sessions: ["s": Accounts.RecordedSession(account: a1, at: 40000)])
+    equal(Accounts.decodeState(Accounts.encodeState(state)!), state, "the state file round-trips")
+    equal(Accounts.decodeState(Data(#"{"p": {"uuid": "u-1", "email": "a@x.io", "since": 0}}"#.utf8)).profiles["p"]?.switches,
+          [AccountSwitch(account: a1, since: 0)], "the first version's one entry per profile")
+    equal(Accounts.decodeState(Data(#"{"p": [{"uuid": "u-1", "email": "a@x.io", "since": 0}]}"#.utf8)).profiles["p"]?.switches,
+          [AccountSwitch(account: a1, since: 0)], "the second version's list per profile")
+
+    // Recorded session accounts.
+    let rec = Accounts.remember(["s": a1], in: [:], now: 1000)
+    equal(rec["s"], Accounts.RecordedSession(account: a1, at: 1000), "a live session's account is recorded")
+    equal(Accounts.remember(["s": a1], in: rec, now: 2000), rec, "unchanged: not rewritten every poll")
+    equal(Accounts.remember(["s": a2], in: rec, now: 2000)["s"]?.account, a2, "a change is")
+    equal(Accounts.remember([:], in: rec, now: 1000 + Accounts.keepSessionsFor + 1).count, 0, "dropped after a week")
 
     // Only the record /login writes counts as a login.
     func line(_ o: [String: Any]) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: o, options: .withoutEscapingSlashes), as: UTF8.self) }
@@ -322,7 +350,12 @@ do {
     equal(splitUsage.map(\.account.label), ["two@x.io", "one@x.io"], "usage per account")
     equal(splitUsage.map { $0.fiveHour?.usedPercent }, [10, 70], "each session's limits under its own account")
     let ended = SessionReader.readUsage(statusline: feeds([feed("gone", "default", used: 55, ts: now - 600)]), accounts: split)
-    equal(ended.first?.account.label, "one@x.io", "an ended session's feed goes to the account its profile had then")
+    equal(ended.first?.account.label, "one@x.io", "an ended session never seen running: its profile's account at the time")
+    // Session A stayed on `one` after the switch, wrote its last feed, and ended.
+    var afterEnd = split
+    afterEnd.endedKeys = ["a": "u-one"]
+    let endedOnOld = SessionReader.readUsage(statusline: feeds([feed("a", "default", used: 66, ts: now)]), accounts: afterEnd)
+    equal(endedOnOld.first?.account.label, "one@x.io", "an ended session's feed stays with the account recorded while it ran")
 
     // Two profiles on one account.
     let w = prof("work", tag: "WRK"), alt = prof("alt", tag: "ALT"), other = prof("other", tag: "OTH")

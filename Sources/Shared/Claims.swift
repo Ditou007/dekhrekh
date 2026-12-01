@@ -58,9 +58,18 @@ enum Claims {
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(fileName(sessionId: sessionId, agent: agent)))
     }
 
+    /// A subagent quiet this long, with no `finished` mark, has lost its parent; its claim can go.
+    /// Longer than `Subagents.staleSeconds`: one in a long build is quiet but still working.
+    static let keepQuietAgentClaims: TimeInterval = 86400
+
+    /// The subagents whose claims should still be listed.
+    static func claimHolders(of s: Session, statusline: StatusFeeds) -> [RunningSubagent] {
+        Subagents.running(for: s, statusline: statusline, quietFor: keepQuietAgentClaims)
+    }
+
     /// Claims made by this session's subagents, oldest first. A subagent that ends without `--clear`
-    /// leaves its file behind, so once the session has none running (`running` empty) they are
-    /// removed instead of listed.
+    /// leaves its file behind, so once the session has none unfinished (`running` empty, from
+    /// `claimHolders`) they are removed instead of listed.
     static func agents(of sessionId: String, running: [RunningSubagent]) -> [Claim] {
         let all = agents(of: sessionId)
         guard running.isEmpty else { return all }

@@ -13,7 +13,7 @@ enum Subagents {
     /// not counted as running.
     static let staleSeconds: TimeInterval = 30 * 60
 
-    static func running(for s: Session, statusline: StatusFeeds) -> [RunningSubagent] {
+    static func running(for s: Session, statusline: StatusFeeds, quietFor: TimeInterval = staleSeconds) -> [RunningSubagent] {
         guard let transcript = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return [] }
         let dir = transcript.deletingPathExtension().appendingPathComponent("subagents")
         let fm = FileManager.default
@@ -28,7 +28,7 @@ enum Subagents {
             let id = meta.lastPathComponent.replacingOccurrences(of: ".meta.json", with: "")
             let log = dir.appendingPathComponent("\(id).jsonl")
             let modified = (try? fm.attributesOfItem(atPath: log.path)[.modificationDate] as? Date) ?? .distantPast
-            guard now.timeIntervalSince(modified) < staleSeconds else { return nil }
+            guard now.timeIntervalSince(modified) < quietFor else { return nil }
             return RunningSubagent(agentId: id, description: o["description"] as? String ?? id, lastActive: modified)
         }
         .sorted { $0.lastActive > $1.lastActive }

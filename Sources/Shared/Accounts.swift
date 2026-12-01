@@ -6,10 +6,16 @@ struct SignedInAccount: Hashable {
     let email: String?
 }
 
-/// From `since` on, the profile's `.claude.json` named `account` (nil: signed out).
+/// The profile's `.claude.json` changed to `account` (nil: signed out) at some moment after `after`
+/// (the last check that still saw the previous account) and no later than `since` (the check that
+/// saw this one). `after` nil means the change was seen as it happened.
 struct AccountSwitch: Equatable {
     let account: SignedInAccount?
     let since: TimeInterval
+    var after: TimeInterval? = nil
+
+    /// When the change may have happened.
+    var earliest: TimeInterval { after ?? since }
 }
 
 /// Profiles and sessions on one account (or a profile whose account is unknown, on its own).
@@ -33,7 +39,9 @@ struct AccountMap {
     let profileKeys: [String: String]
     /// Account key per live session id: what that session is using.
     let sessionKeys: [String: String]
-    /// Each profile's switches, for feeds of sessions that are no longer running.
+    /// Account key per session id as last worked out while it ran, for feeds of ended sessions.
+    var endedKeys: [String: String] = [:]
+    /// Each profile's switches, for feeds of sessions never seen running.
     var histories: [String: [AccountSwitch]] = [:]
 
     func key(of p: Profile) -> String { profileKeys[p.name] ?? "profile:\(p.name)" }
@@ -56,10 +64,10 @@ struct AccountMap {
         "\(p.tag.isEmpty ? p.name : p.tag): \(n) accounts in this profile (a running session keeps the account it signed in with)"
     }
 
-    /// The account a status feed was written under: its session's, or, for a session that has
-    /// ended, its profile's at the time of the write.
+    /// The account a status feed was written under: its session's while it runs, the one recorded
+    /// for it once it has ended, else its profile's at the time of the write.
     func key(of feed: StatusFeed) -> String? {
-        if let k = sessionKeys[feed.sessionId] { return k }
+        if let k = sessionKeys[feed.sessionId] ?? endedKeys[feed.sessionId] { return k }
         guard let name = feed.widgetProfile else { return nil }
         let at = histories[name]?.last { $0.since <= feed.widgetTs ?? 0 }
         return at?.account?.uuid ?? profileKeys[name]
@@ -74,10 +82,21 @@ enum Accounts {
         case unreadable
     }
 
+    /// Profile state kept between runs: its switches and when it was last read.
+    struct ProfileState: Equatable {
+        var switches: [AccountSwitch]
+        var checked: TimeInterval?
+    }
+
     /// Switches kept per profile; older ones only matter to sessions that old.
     static let maxHistory = 20
-    /// A switch this soon after a session's "Login successful" is taken to be that login's.
-    static let loginWindow: TimeInterval = 300
+    /// How often the last-read time is saved. A switch is placed within this (plus the gap between
+    /// runs, when nothing was watching), so the panel's 2 s polls do not each rewrite the file.
+    static let checkedEvery: TimeInterval = 30
+    /// A login record and the file change it causes are written moments apart, in either order.
+    static let loginSlack: TimeInterval = 5
+    /// Recorded session accounts are dropped this long after they were last confirmed.
+    static let keepSessionsFor: TimeInterval = 7 * 86400
     static let loginMarker = "Login successful</local-command-stdout>"
 
     private struct Cached { let modified: Date; let read: Read }
@@ -125,27 +144,38 @@ enum Accounts {
         return read
     }
 
-    /// Adds this read to a profile's switches. An unreadable read changes nothing. The first entry
-    /// has `since` 0: whatever came before Dekhrekh first looked is taken as that account's.
-    static func update(_ history: [AccountSwitch], with read: Read, now: TimeInterval) -> [AccountSwitch] {
+    /// Folds a read into a profile's state. An unreadable read changes nothing. The first entry has
+    /// `since` 0: whatever came before Dekhrekh first looked is taken as that account's. A switch is
+    /// placed between the last read and this one.
+    static func update(_ state: ProfileState, with read: Read, now: TimeInterval) -> ProfileState {
         let account: SignedInAccount?
         switch read {
         case .signedIn(let a): account = a
         case .signedOut: account = nil
-        case .unreadable: return history
+        case .unreadable: return state
         }
-        guard let last = history.last else { return [AccountSwitch(account: account, since: 0)] }
-        guard last.account?.uuid != account?.uuid else { return history }
-        return Array((history + [AccountSwitch(account: account, since: now)]).suffix(maxHistory))
+        let checked = state.checked.map { now - $0 < checkedEvery ? $0 : now } ?? now
+        guard let last = state.switches.last else {
+            return ProfileState(switches: [AccountSwitch(account: account, since: 0)], checked: now)
+        }
+        guard last.account?.uuid != account?.uuid else { return ProfileState(switches: state.switches, checked: checked) }
+        let next = AccountSwitch(account: account, since: now, after: state.checked ?? last.since)
+        return ProfileState(switches: Array((state.switches + [next]).suffix(maxHistory)), checked: now)
     }
 
-    /// The account a session is on: the profile's at its start, or, if it ran `/login` since, the
-    /// switch that login caused (a login to the account it already had causes none).
+    /// The account a session is on, or nil when it cannot be told. A session runs on the account its
+    /// profile had when it started, until its own `/login`, which takes it to the switch that login
+    /// caused (or keeps it, for a login to the account it already had). A session that started while
+    /// a switch was unobserved cannot be placed on either side of it.
     static func account(startedAt: TimeInterval, logins: [TimeInterval], history: [AccountSwitch]) -> SignedInAccount? {
         func at(_ t: TimeInterval) -> SignedInAccount? { (history.last { $0.since <= t } ?? history.first)?.account }
-        guard let login = logins.filter({ $0 >= startedAt }).max() else { return at(startedAt) }
-        let caused = history.first { $0.since >= login && $0.since - login <= loginWindow }
-        return caused.map(\.account) ?? at(login)
+        func unobserved(_ t: TimeInterval) -> Bool { history.contains { $0.earliest < t && t < $0.since } }
+        if let login = logins.filter({ $0 >= startedAt }).max() {
+            let caused = history.first { $0.earliest - loginSlack <= login && login <= $0.since + loginSlack }
+            if let caused { return caused.account }
+            return unobserved(login) ? nil : at(login)
+        }
+        return unobserved(startedAt) ? nil : at(startedAt)
     }
 
     /// Times of "Login successful" in a transcript. Re-read only when the file has grown.
@@ -183,17 +213,47 @@ enum Accounts {
         return content == "<local-command-stdout>" + loginMarker
     }
 
-    /// Reads every profile's `.claude.json`, records switches, and works out each live session's account.
+    /// Reads every profile's `.claude.json`, records switches, works out each live session's account
+    /// and remembers it for when the session has ended. Pass every live session, stale ones included.
     static func map(profiles: [Profile] = Config.profiles, sessions: [Session], statusline: StatusFeeds) -> AccountMap {
-        let histories = currentHistories(profiles)
+        let stored = loadState()
+        let now = Date().timeIntervalSince1970
+        let states = profiles.reduce(into: [String: ProfileState]()) { acc, p in
+            acc[p.name] = update(stored.profiles[p.name] ?? ProfileState(switches: [], checked: nil), with: read(p), now: now)
+        }
+        let histories = states.mapValues(\.switches)
         let sessionAccounts = sessions.reduce(into: [String: SignedInAccount?]()) { acc, s in
             guard let history = histories[s.profile.name], let started = s.startedAt?.timeIntervalSince1970 else { return }
-            // Logins only matter if the profile switched account after the session started.
-            let switched = history.contains { $0.since > started }
-            let logins = switched ? (TranscriptReader.path(sessionId: s.id, statusline: statusline).map(logins) ?? []) : []
+            // Logins only matter if the profile's account may have changed since the session started.
+            let changed = history.contains { $0.since > started }
+            let logins = changed ? (TranscriptReader.path(sessionId: s.id, statusline: statusline).map(logins) ?? []) : []
             acc[s.id] = account(startedAt: started, logins: logins, history: history)
         }
-        return map(profiles: profiles, histories: histories, sessions: sessions, sessionAccounts: sessionAccounts)
+        let known = sessionAccounts.compactMapValues { $0 }
+        let recorded = remember(known, in: stored.sessions, now: now)
+        let profileState = stored.profiles.merging(states) { _, new in new }
+        if profileState != stored.profiles || recorded != stored.sessions {
+            saveState(State(profiles: profileState, sessions: recorded))
+        }
+        var m = map(profiles: profiles, histories: histories, sessions: sessions, sessionAccounts: sessionAccounts)
+        m.endedKeys = recorded.mapValues(\.account.uuid)
+        return m
+    }
+
+    struct RecordedSession: Equatable {
+        let account: SignedInAccount
+        let at: TimeInterval
+    }
+
+    /// Adds or refreshes the live sessions' accounts and drops ones not confirmed for a week. An
+    /// unchanged entry keeps its time unless it is a day old, so steady polling does not rewrite.
+    static func remember(_ live: [String: SignedInAccount], in recorded: [String: RecordedSession],
+                         now: TimeInterval) -> [String: RecordedSession] {
+        let kept = recorded.filter { now - $0.value.at < keepSessionsFor }
+        return live.reduce(into: kept) { acc, kv in
+            if let old = acc[kv.key], old.account == kv.value, now - old.at < 86400 { return }
+            acc[kv.key] = RecordedSession(account: kv.value, at: now)
+        }
     }
 
     /// Groups profiles and sessions by account, in config order; accounts only a running session
@@ -226,46 +286,77 @@ enum Accounts {
         return AccountMap(groups: groups, profileKeys: profileKeys, sessionKeys: sessionKeys, histories: histories)
     }
 
-    /// Each profile's switches, updated with a fresh read and saved when they change.
-    static func currentHistories(_ profiles: [Profile] = Config.profiles) -> [String: [AccountSwitch]] {
-        let stored = loadHistories()
-        let now = Date().timeIntervalSince1970
-        let fresh = profiles.reduce(into: [String: [AccountSwitch]]()) { acc, p in
-            acc[p.name] = update(stored[p.name] ?? [], with: read(p), now: now)
-        }
-        if fresh.contains(where: { stored[$0.key] != $0.value }) { saveHistories(stored.merging(fresh) { _, new in new }) }
-        return fresh
-    }
-
     private static func modified(_ u: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date
     }
 
-    private static func entry(_ v: [String: Any]) -> AccountSwitch {
-        let account = (v["uuid"] as? String).map { SignedInAccount(uuid: $0, email: v["email"] as? String) }
-        return AccountSwitch(account: account, since: (v["since"] as? NSNumber)?.doubleValue ?? 0)
+    // MARK: State file
+
+    struct State: Equatable {
+        var profiles: [String: ProfileState]
+        var sessions: [String: RecordedSession]
     }
 
-    private static func loadHistories() -> [String: [AccountSwitch]] {
-        guard let data = try? Data(contentsOf: stateFile),
-              let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return [:] }
-        return o.compactMapValues { v in
-            if let list = v as? [[String: Any]] { return list.map(entry) }
-            // The first version kept one entry per profile.
-            return (v as? [String: Any]).map { [entry($0)] }
+    private static func account(_ v: [String: Any]) -> SignedInAccount? {
+        (v["uuid"] as? String).map { SignedInAccount(uuid: $0, email: v["email"] as? String) }
+    }
+
+    private static func switchEntry(_ v: [String: Any]) -> AccountSwitch {
+        AccountSwitch(account: account(v), since: (v["since"] as? NSNumber)?.doubleValue ?? 0,
+                      after: (v["after"] as? NSNumber)?.doubleValue)
+    }
+
+    /// `{"profiles": {name: {"switches": [...], "checked": t}}, "sessions": {id: {...}}}`. Earlier
+    /// versions kept `{name: [...]}` or `{name: {...}}` at the top level; those are read as switches.
+    static func decodeState(_ data: Data) -> State {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return State(profiles: [:], sessions: [:])
         }
-    }
-
-    private static func saveHistories(_ histories: [String: [AccountSwitch]]) {
-        let o = histories.mapValues { list in
-            list.map { s -> [String: Any] in
-                var v: [String: Any] = ["since": s.since]
-                if let a = s.account { v["uuid"] = a.uuid; v["email"] = a.email ?? NSNull() }
-                return v
+        guard let profiles = o["profiles"] as? [String: [String: Any]] else {
+            let legacy = o.compactMapValues { v -> ProfileState? in
+                if let list = v as? [[String: Any]] { return ProfileState(switches: list.map(switchEntry), checked: nil) }
+                return (v as? [String: Any]).map { ProfileState(switches: [switchEntry($0)], checked: nil) }
             }
+            return State(profiles: legacy, sessions: [:])
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys) else { return }
+        let sessions = (o["sessions"] as? [String: [String: Any]] ?? [:]).compactMapValues { v -> RecordedSession? in
+            guard let a = account(v), let at = (v["at"] as? NSNumber)?.doubleValue else { return nil }
+            return RecordedSession(account: a, at: at)
+        }
+        return State(
+            profiles: profiles.mapValues { v in
+                ProfileState(switches: (v["switches"] as? [[String: Any]] ?? []).map(switchEntry),
+                             checked: (v["checked"] as? NSNumber)?.doubleValue)
+            },
+            sessions: sessions
+        )
+    }
+
+    static func encodeState(_ s: State) -> Data? {
+        func entry(_ a: SignedInAccount?) -> [String: Any] {
+            guard let a else { return [:] }
+            return ["uuid": a.uuid, "email": a.email ?? NSNull()]
+        }
+        let profiles = s.profiles.mapValues { p -> [String: Any] in
+            var v: [String: Any] = ["switches": p.switches.map { sw -> [String: Any] in
+                var e = entry(sw.account)
+                e["since"] = sw.since
+                if let after = sw.after { e["after"] = after }
+                return e
+            }]
+            if let c = p.checked { v["checked"] = c }
+            return v
+        }
+        let sessions = s.sessions.mapValues { r -> [String: Any] in entry(r.account).merging(["at": r.at]) { a, _ in a } }
+        return try? JSONSerialization.data(withJSONObject: ["profiles": profiles, "sessions": sessions], options: .sortedKeys)
+    }
+
+    private static func loadState() -> State {
+        (try? Data(contentsOf: stateFile)).map(decodeState) ?? State(profiles: [:], sessions: [:])
+    }
+
+    private static func saveState(_ s: State) {
+        guard let data = encodeState(s) else { return }
         try? FileManager.default.createDirectory(at: Config.stateDir, withIntermediateDirectories: true)
         try? data.write(to: stateFile, options: .atomic)
     }

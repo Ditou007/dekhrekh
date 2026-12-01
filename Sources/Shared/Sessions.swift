@@ -141,17 +141,21 @@ enum SessionReader {
             }
             return fromFiles + supervised
         }
+        let sorted = all.sorted { a, b in
+            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.name < b.name
+        }
+        return includeStale ? sorted : hidingStale(sorted, now: now)
+    }
+
+    /// Leaves out background sessions that are leftovers rather than work in progress.
+    static func hidingStale(_ sessions: [Session], now: Date = Date()) -> [Session] {
         // Closing a handed-off tab can leave the conversation running as a background fork with a
         // new session id; its continuation, "<name> (cont.)", is what identifies it as a leftover.
-        let continued = Set(all.filter { !$0.isBackground }.map(\.name))
-        return all
-        .filter { s in
-            includeStale || !(s.isBackground && (s.status == .idle || (s.pid == 0 && s.status == .waiting))
+        let continued = Set(sessions.filter { !$0.isBackground }.map(\.name))
+        return sessions.filter { s in
+            !(s.isBackground && (s.status == .idle || (s.pid == 0 && s.status == .waiting))
                 && (now.timeIntervalSince(s.statusSince) > Config.staleBackgroundSeconds
                     || continued.contains(s.name + " (cont.)")))
-        }
-        .sorted { a, b in
-            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.name < b.name
         }
     }
 

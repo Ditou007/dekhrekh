@@ -171,7 +171,7 @@ USAGE
 | Command | What it does |
 |---------|--------------|
 | `dekhrekh show <session>` | One session's folder, branch, recent prompts, replies and tool calls |
-| `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim. A subagent claims with `--as <name>`: its claim is listed under its session and never replaces the session's. While a session has subagents running, a plain `claim` or `--clear` is refused (a subagent's shell can't be told apart from its session's); the session itself then adds `--session` |
+| `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim. A subagent claims with `--as <name>`: its claim is listed under its session and never replaces the session's. While a session has subagents running, a plain `claim` or `--clear` is refused (a subagent's shell can't be told apart from its session's); the session itself then adds `--session`. Unknown options are refused rather than ignored |
 | `dekhrekh ci --wait` / `ci --stats` | Wait for CI on this branch and print the failing step / queue and run times per job |
 | `dekhrekh handoff <session> [--force]` | The panel's handoff button; `--force` hands off with subagents running, keeping the old session open to relay their results |
 | `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group. Profiles signed in to the session's own account are skipped: moving there frees no headroom |
