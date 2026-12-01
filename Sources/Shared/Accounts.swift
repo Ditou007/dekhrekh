@@ -39,8 +39,11 @@ struct AccountMap {
     let profileKeys: [String: String]
     /// Account key per live session id: what that session is using.
     let sessionKeys: [String: String]
-    /// Account key per session id as last worked out while it ran, for feeds of ended sessions.
-    var endedKeys: [String: String] = [:]
+    /// What was last worked out for each session while it ran, for feeds of ended sessions.
+    var ended: [String: Accounts.RecordedSession] = [:]
+    /// Live sessions that have not had a reply since their own `/login`: their feed still holds the
+    /// previous account's limits.
+    var unconfirmed: Set<String> = []
     /// Each profile's switches, for feeds of sessions never seen running.
     var histories: [String: [AccountSwitch]] = [:]
 
@@ -65,9 +68,11 @@ struct AccountMap {
     }
 
     /// The account a status feed was written under: its session's while it runs, the one recorded
-    /// for it once it has ended, else its profile's at the time of the write.
+    /// for it once it has ended, else its profile's at the time of the write. Nil for a feed whose
+    /// limits may still be a previous account's.
     func key(of feed: StatusFeed) -> String? {
-        if let k = sessionKeys[feed.sessionId] ?? endedKeys[feed.sessionId] { return k }
+        if let k = sessionKeys[feed.sessionId] { return unconfirmed.contains(feed.sessionId) ? nil : k }
+        if let r = ended[feed.sessionId] { return r.replied ? r.account.uuid : nil }
         guard let name = feed.widgetProfile else { return nil }
         let at = histories[name]?.last { $0.since <= feed.widgetTs ?? 0 }
         return at?.account?.uuid ?? profileKeys[name]
@@ -100,10 +105,9 @@ enum Accounts {
     static let loginMarker = "Login successful</local-command-stdout>"
 
     private struct Cached { let modified: Date; let read: Read }
-    private struct Logins { let size: UInt64; let times: [TimeInterval] }
     private static let lock = NSLock()
     private static var cache: [String: Cached] = [:]
-    private static var loginCache: [String: Logins] = [:]
+    private static var scans: [String: Scan] = [:]
     private static var stateFile: URL { Config.stateDir.appendingPathComponent("accounts.json") }
 
     /// Claude Code keeps `.claude.json` inside `CLAUDE_CONFIG_DIR` when that is set, and in the home
@@ -163,54 +167,120 @@ enum Accounts {
         return ProfileState(switches: Array((state.switches + [next]).suffix(maxHistory)), checked: now)
     }
 
-    /// The account a session is on, or nil when it cannot be told. A session runs on the account its
-    /// profile had when it started, until its own `/login`, which takes it to the switch that login
-    /// caused (or keeps it, for a login to the account it already had). A session that started while
-    /// a switch was unobserved cannot be placed on either side of it.
-    static func account(startedAt: TimeInterval, logins: [TimeInterval], history: [AccountSwitch]) -> SignedInAccount? {
+    /// A session's account and when it took effect for that session: its start, or the `/login`
+    /// that moved it there.
+    struct Placement: Equatable {
+        let account: SignedInAccount
+        let since: TimeInterval
+        let byLogin: Bool
+    }
+
+    /// Where a session is, or nil when it cannot be told. A session runs on the account its profile
+    /// had when it started, until its own `/login`, which takes it to the switch that login caused
+    /// (or keeps it, for a login to the account it already had). A session that started or logged in
+    /// while a switch was unobserved cannot be placed, and of several logins inside one unobserved
+    /// switch (`profileLogins`: every login in the profile's sessions) only the last took it.
+    static func place(startedAt: TimeInterval, logins: [TimeInterval], history: [AccountSwitch],
+                      profileLogins: [TimeInterval] = []) -> Placement? {
         func at(_ t: TimeInterval) -> SignedInAccount? { (history.last { $0.since <= t } ?? history.first)?.account }
         func unobserved(_ t: TimeInterval) -> Bool { history.contains { $0.earliest < t && t < $0.since } }
-        if let login = logins.filter({ $0 >= startedAt }).max() {
-            let caused = history.first { $0.earliest - loginSlack <= login && login <= $0.since + loginSlack }
-            if let caused { return caused.account }
-            return unobserved(login) ? nil : at(login)
+        func inWindow(_ sw: AccountSwitch, _ t: TimeInterval) -> Bool {
+            sw.earliest - loginSlack <= t && t <= sw.since + loginSlack
         }
-        return unobserved(startedAt) ? nil : at(startedAt)
+        guard let login = logins.filter({ $0 >= startedAt }).max() else {
+            guard !unobserved(startedAt), let a = at(startedAt) else { return nil }
+            return Placement(account: a, since: startedAt, byLogin: false)
+        }
+        if let caused = history.first(where: { inWindow($0, login) }) {
+            guard !profileLogins.contains(where: { $0 > login + loginSlack && inWindow(caused, $0) }),
+                  let a = caused.account else { return nil }
+            return Placement(account: a, since: login, byLogin: true)
+        }
+        guard !unobserved(login), let a = at(login) else { return nil }
+        return Placement(account: a, since: login, byLogin: true)
     }
 
-    /// Times of "Login successful" in a transcript. Re-read only when the file has grown.
-    static func logins(transcript: URL) -> [TimeInterval] {
+    /// What a transcript says about sign-ins: its `/login` times, its first record's time (to tell
+    /// whether it reaches back to the process start) and its latest reply's time.
+    struct TranscriptFacts: Equatable {
+        var logins: [TimeInterval] = []
+        var first: TimeInterval?
+        var lastReply: TimeInterval?
+    }
+
+    private struct Scan { var offset: UInt64; var facts: TranscriptFacts }
+
+    /// Reads only what was appended since the last call; a file that shrank is read again.
+    static func facts(transcript: URL) -> TranscriptFacts {
         let size = ((try? FileManager.default.attributesOfItem(atPath: transcript.path))?[.size] as? NSNumber)?.uint64Value ?? 0
         lock.lock()
-        let hit = loginCache[transcript.path]
+        let cached = scans[transcript.path]
         lock.unlock()
-        if let hit, hit.size == size { return hit.times }
-        let times = loginTimes(in: (try? Data(contentsOf: transcript)) ?? Data())
+        var scan = cached.flatMap { $0.offset <= size ? $0 : nil } ?? Scan(offset: 0, facts: TranscriptFacts())
+        guard scan.offset < size, let handle = try? FileHandle(forReadingFrom: transcript) else { return scan.facts }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: scan.offset)
+        let chunk = (try? handle.readToEnd()) ?? Data()
+        // Stop at the last full line; a line still being written is read next time.
+        guard let lastNewline = chunk.lastIndex(of: UInt8(ascii: "\n")) else { return scan.facts }
+        let complete = chunk[chunk.startIndex...lastNewline]
+        scan.facts = facts(in: Data(complete), adding: scan.facts)
+        scan.offset += UInt64(complete.count)
         lock.lock()
-        loginCache[transcript.path] = Logins(size: size, times: times)
+        scans[transcript.path] = scan
         lock.unlock()
-        return times
+        return scan.facts
     }
 
-    static func loginTimes(in data: Data) -> [TimeInterval] {
+    static func facts(in data: Data, adding known: TranscriptFacts = TranscriptFacts()) -> TranscriptFacts {
         let marker = Data(loginMarker.utf8)
+        let reply = Data(#""type":"assistant""#.utf8)
+        let stamp = Data(#""timestamp":""#.utf8)
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return data.split(separator: UInt8(ascii: "\n")).compactMap { line in
-            guard line.range(of: marker) != nil,
+        var out = known
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            let isLogin = line.range(of: marker) != nil
+            let isReply = line.range(of: reply) != nil
+            guard isLogin || isReply || (out.first == nil && line.range(of: stamp) != nil),
                   let o = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any],
-                  isLoginRecord(o),
-                  let ts = o["timestamp"] as? String, let d = iso.date(from: ts)
-            else { return nil }
-            return d.timeIntervalSince1970
+                  let ts = (o["timestamp"] as? String).flatMap(iso.date(from:))?.timeIntervalSince1970
+            else { continue }
+            if out.first == nil { out.first = ts }
+            if isLogin && isLoginRecord(o) { out.logins.append(ts) }
+            if o["type"] as? String == "assistant" { out.lastReply = max(out.lastReply ?? ts, ts) }
         }
+        return out
     }
+
+    static func loginTimes(in data: Data) -> [TimeInterval] { facts(in: data).logins }
 
     /// The record `/login` itself writes, whose whole content is its output. The same words inside
     /// a tool result or a message (a session reading another transcript, say) are not a login.
     static func isLoginRecord(_ o: [String: Any]) -> Bool {
         let content = o["content"] as? String ?? (o["message"] as? [String: Any])?["content"] as? String
         return content == "<local-command-stdout>" + loginMarker
+    }
+
+    /// A process is one run of Claude Code: `/clear` and `/resume` give it a new session id and a
+    /// new transcript, but it keeps its sign-in.
+    static func processKey(_ s: Session) -> String? {
+        s.startedAt.map { "\(s.pid)@\(Int($0.timeIntervalSince1970 * 1000))" }
+    }
+
+    /// Where a live session is, given what was recorded for its process on earlier runs.
+    static func place(_ s: Session, started: TimeInterval, history: [AccountSwitch], recorded: RecordedSession?,
+                      facts: TranscriptFacts?, profileLogins: [TimeInterval]) -> Placement? {
+        if let rec = recorded {
+            let later = (facts?.logins ?? []).filter { $0 > rec.at }
+            guard !later.isEmpty else { return Placement(account: rec.account, since: rec.since, byLogin: rec.byLogin) }
+            return place(startedAt: rec.at, logins: later, history: history, profileLogins: profileLogins)
+        }
+        // With nothing recorded, a login is only visible in the current transcript; one that does not
+        // reach back to the process start may have lost it to /clear.
+        let changed = history.contains { $0.since > started }
+        if changed && (facts?.first.map { $0 > started + loginSlack * 12 } ?? true) { return nil }
+        return place(startedAt: started, logins: facts?.logins ?? [], history: history, profileLogins: profileLogins)
     }
 
     /// Reads every profile's `.claude.json`, records switches, works out each live session's account
@@ -222,37 +292,69 @@ enum Accounts {
             acc[p.name] = update(stored.profiles[p.name] ?? ProfileState(switches: [], checked: nil), with: read(p), now: now)
         }
         let histories = states.mapValues(\.switches)
-        let sessionAccounts = sessions.reduce(into: [String: SignedInAccount?]()) { acc, s in
+        // Transcripts are read only for sessions whose profile changed account since they started
+        // (or since their process was last placed), and for ones still waiting for their first reply
+        // after a /login: otherwise nothing in them can matter.
+        let facts = sessions.reduce(into: [String: TranscriptFacts]()) { acc, s in
             guard let history = histories[s.profile.name], let started = s.startedAt?.timeIntervalSince1970 else { return }
-            // Logins only matter if the profile's account may have changed since the session started.
-            let changed = history.contains { $0.since > started }
-            let logins = changed ? (TranscriptReader.path(sessionId: s.id, statusline: statusline).map(logins) ?? []) : []
-            acc[s.id] = account(startedAt: started, logins: logins, history: history)
+            let from = processKey(s).flatMap { stored.processes[$0]?.at } ?? started
+            let awaitingReply = stored.sessions[s.id].map { !$0.replied } ?? false
+            guard history.contains(where: { $0.since > from }) || awaitingReply,
+                  let path = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return }
+            acc[s.id] = Self.facts(transcript: path)
         }
-        let known = sessionAccounts.compactMapValues { $0 }
-        let recorded = remember(known, in: stored.sessions, now: now)
+        let profileLogins = sessions.reduce(into: [String: [TimeInterval]]()) { acc, s in
+            acc[s.profile.name, default: []] += facts[s.id]?.logins ?? []
+        }
+        let placements = sessions.reduce(into: [String: Placement]()) { acc, s in
+            guard let history = histories[s.profile.name], let started = s.startedAt?.timeIntervalSince1970 else { return }
+            acc[s.id] = place(s, started: started, history: history,
+                              recorded: processKey(s).flatMap { stored.processes[$0] }, facts: facts[s.id],
+                              profileLogins: profileLogins[s.profile.name] ?? [])
+        }
+        // A feed carries the limits of the last reply; after a /login, until the first reply on the
+        // new account, they are still the old account's.
+        func replied(_ s: Session, _ p: Placement) -> Bool {
+            !p.byLogin || (facts[s.id]?.lastReply.map { $0 > p.since } ?? false)
+        }
+        let byProcess = sessions.reduce(into: [String: Placement]()) { acc, s in
+            if let k = processKey(s), let p = placements[s.id] { acc[k] = p }
+        }
+        let bySession = sessions.reduce(into: [String: (Placement, Bool)]()) { acc, s in
+            if let p = placements[s.id] { acc[s.id] = (p, replied(s, p)) }
+        }
+        let processes = remember(byProcess.mapValues { ($0, true) }, in: stored.processes, now: now)
+        let ended = remember(bySession, in: stored.sessions, now: now)
         let profileState = stored.profiles.merging(states) { _, new in new }
-        if profileState != stored.profiles || recorded != stored.sessions {
-            saveState(State(profiles: profileState, sessions: recorded))
+        if profileState != stored.profiles || processes != stored.processes || ended != stored.sessions {
+            saveState(State(profiles: profileState, processes: processes, sessions: ended))
         }
-        var m = map(profiles: profiles, histories: histories, sessions: sessions, sessionAccounts: sessionAccounts)
-        m.endedKeys = recorded.mapValues(\.account.uuid)
+        var m = map(profiles: profiles, histories: histories, sessions: sessions,
+                    sessionAccounts: placements.mapValues { Optional($0.account) })
+        m.ended = ended
+        m.unconfirmed = Set(bySession.filter { !$0.value.1 }.keys)
         return m
     }
 
     struct RecordedSession: Equatable {
         let account: SignedInAccount
+        let since: TimeInterval
+        let byLogin: Bool
+        /// Whether a reply has come since `since`, so a feed carries this account's limits.
+        let replied: Bool
         let at: TimeInterval
     }
 
-    /// Adds or refreshes the live sessions' accounts and drops ones not confirmed for a week. An
-    /// unchanged entry keeps its time unless it is a day old, so steady polling does not rewrite.
-    static func remember(_ live: [String: SignedInAccount], in recorded: [String: RecordedSession],
+    /// Adds or refreshes entries and drops ones not confirmed for a week. An unchanged entry keeps
+    /// its time unless it is a day old, so steady polling does not rewrite the file.
+    static func remember(_ live: [String: (Placement, Bool)], in recorded: [String: RecordedSession],
                          now: TimeInterval) -> [String: RecordedSession] {
         let kept = recorded.filter { now - $0.value.at < keepSessionsFor }
         return live.reduce(into: kept) { acc, kv in
-            if let old = acc[kv.key], old.account == kv.value, now - old.at < 86400 { return }
-            acc[kv.key] = RecordedSession(account: kv.value, at: now)
+            let (p, replied) = kv.value
+            if let old = acc[kv.key], old.account == p.account, old.since == p.since, old.replied == replied,
+               now - old.at < 86400 { return }
+            acc[kv.key] = RecordedSession(account: p.account, since: p.since, byLogin: p.byLogin, replied: replied, at: now)
         }
     }
 
@@ -294,7 +396,10 @@ enum Accounts {
 
     struct State: Equatable {
         var profiles: [String: ProfileState]
-        var sessions: [String: RecordedSession]
+        /// By process (`processKey`): carries a session's account across `/clear` and `/resume`.
+        var processes: [String: RecordedSession] = [:]
+        /// By session id: for feeds of sessions that have ended.
+        var sessions: [String: RecordedSession] = [:]
     }
 
     private static func account(_ v: [String: Any]) -> SignedInAccount? {
@@ -306,29 +411,33 @@ enum Accounts {
                       after: (v["after"] as? NSNumber)?.doubleValue)
     }
 
-    /// `{"profiles": {name: {"switches": [...], "checked": t}}, "sessions": {id: {...}}}`. Earlier
-    /// versions kept `{name: [...]}` or `{name: {...}}` at the top level; those are read as switches.
-    static func decodeState(_ data: Data) -> State {
-        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return State(profiles: [:], sessions: [:])
+    private static func recorded(_ raw: Any?) -> [String: RecordedSession] {
+        (raw as? [String: [String: Any]] ?? [:]).compactMapValues { v in
+            guard let a = account(v), let at = (v["at"] as? NSNumber)?.doubleValue else { return nil }
+            return RecordedSession(account: a, since: (v["since"] as? NSNumber)?.doubleValue ?? 0,
+                                   byLogin: v["byLogin"] as? Bool ?? false, replied: v["replied"] as? Bool ?? true, at: at)
         }
+    }
+
+    /// `{"profiles": {name: {"switches": [...], "checked": t}}, "processes": {...}, "sessions": {...}}`.
+    /// Earlier versions kept `{name: [...]}` or `{name: {...}}` at the top level; those are read as
+    /// switches.
+    static func decodeState(_ data: Data) -> State {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return State(profiles: [:]) }
         guard let profiles = o["profiles"] as? [String: [String: Any]] else {
             let legacy = o.compactMapValues { v -> ProfileState? in
                 if let list = v as? [[String: Any]] { return ProfileState(switches: list.map(switchEntry), checked: nil) }
                 return (v as? [String: Any]).map { ProfileState(switches: [switchEntry($0)], checked: nil) }
             }
-            return State(profiles: legacy, sessions: [:])
-        }
-        let sessions = (o["sessions"] as? [String: [String: Any]] ?? [:]).compactMapValues { v -> RecordedSession? in
-            guard let a = account(v), let at = (v["at"] as? NSNumber)?.doubleValue else { return nil }
-            return RecordedSession(account: a, at: at)
+            return State(profiles: legacy)
         }
         return State(
             profiles: profiles.mapValues { v in
                 ProfileState(switches: (v["switches"] as? [[String: Any]] ?? []).map(switchEntry),
                              checked: (v["checked"] as? NSNumber)?.doubleValue)
             },
-            sessions: sessions
+            processes: recorded(o["processes"]),
+            sessions: recorded(o["sessions"])
         )
     }
 
@@ -336,6 +445,9 @@ enum Accounts {
         func entry(_ a: SignedInAccount?) -> [String: Any] {
             guard let a else { return [:] }
             return ["uuid": a.uuid, "email": a.email ?? NSNull()]
+        }
+        func record(_ r: RecordedSession) -> [String: Any] {
+            entry(r.account).merging(["since": r.since, "byLogin": r.byLogin, "replied": r.replied, "at": r.at]) { a, _ in a }
         }
         let profiles = s.profiles.mapValues { p -> [String: Any] in
             var v: [String: Any] = ["switches": p.switches.map { sw -> [String: Any] in
@@ -347,12 +459,13 @@ enum Accounts {
             if let c = p.checked { v["checked"] = c }
             return v
         }
-        let sessions = s.sessions.mapValues { r -> [String: Any] in entry(r.account).merging(["at": r.at]) { a, _ in a } }
-        return try? JSONSerialization.data(withJSONObject: ["profiles": profiles, "sessions": sessions], options: .sortedKeys)
+        let o: [String: Any] = ["profiles": profiles, "processes": s.processes.mapValues(record),
+                                "sessions": s.sessions.mapValues(record)]
+        return try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys)
     }
 
     private static func loadState() -> State {
-        (try? Data(contentsOf: stateFile)).map(decodeState) ?? State(profiles: [:], sessions: [:])
+        (try? Data(contentsOf: stateFile)).map(decodeState) ?? State(profiles: [:])
     }
 
     private static func saveState(_ s: State) {

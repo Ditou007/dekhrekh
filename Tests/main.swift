@@ -249,37 +249,61 @@ do {
 
     // Which account a session runs on. The switch to a2 was seen at 1000, the last read before it at 990.
     let history = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 1000, after: 990)]
-    equal(Accounts.account(startedAt: 500, logins: [], history: history), a1, "started before the switch: keeps the old account")
-    equal(Accounts.account(startedAt: 1500, logins: [], history: history), a2, "started after it: the new one")
-    equal(Accounts.account(startedAt: 500, logins: [995], history: history), a2, "its own /login caused the switch")
-    equal(Accounts.account(startedAt: 500, logins: [600], history: history), a1,
+    equal(Accounts.place(startedAt: 500, logins: [], history: history)?.account, a1, "started before the switch: keeps the old account")
+    equal(Accounts.place(startedAt: 1500, logins: [], history: history)?.account, a2, "started after it: the new one")
+    equal(Accounts.place(startedAt: 500, logins: [995], history: history)?.account, a2, "its own /login caused the switch")
+    equal(Accounts.place(startedAt: 500, logins: [600], history: history)?.account, a1,
           "a /login to the account it had, before someone else's switch, keeps it")
-    equal(Accounts.account(startedAt: 1500, logins: [100], history: history), a2, "logins before the start do not count")
-    equal(Accounts.account(startedAt: 500, logins: [], history: []), nil, "no history: unknown")
+    equal(Accounts.place(startedAt: 1500, logins: [100], history: history)?.account, a2, "logins before the start do not count")
+    equal(Accounts.place(startedAt: 500, logins: [], history: [])?.account, nil, "no history: unknown")
 
     // Nothing was watching from 10:00 to 10:30 (36000 to 37800); B logged in to a2 at 10:00, C started at 10:05.
     let late = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 37800, after: 36000)]
-    equal(Accounts.account(startedAt: 30000, logins: [36010], history: late), a2,
+    equal(Accounts.place(startedAt: 30000, logins: [36010], history: late)?.account, a2,
           "a login inside an unobserved switch is that switch, however late it was seen")
-    equal(Accounts.account(startedAt: 36300, logins: [], history: late), nil,
+    equal(Accounts.place(startedAt: 36300, logins: [], history: late)?.account, nil,
           "a session started while the switch was unobserved is unknown, not pinned to the old account")
-    equal(Accounts.account(startedAt: 30000, logins: [], history: late), a1, "one started before it keeps the old account")
+    equal(Accounts.place(startedAt: 30000, logins: [], history: late)?.account, a1, "one started before it keeps the old account")
+
+    // Of two logins inside one unobserved switch, only the later one took it.
+    equal(Accounts.place(startedAt: 30000, logins: [36100], history: late, profileLogins: [36100, 37000])?.account, nil,
+          "an earlier login inside an unobserved switch is unknown: another session's later login took it")
+    equal(Accounts.place(startedAt: 30000, logins: [37000], history: late, profileLogins: [36100, 37000])?.account, a2,
+          "the last login in it is that switch")
+    equal(Accounts.place(startedAt: 500, logins: [995], history: history)?.since, 995, "a login placement starts at the login")
+
+    // /clear: the process keeps its account although the new transcript has no login in it.
+    let proc = Session(id: "after-clear", pid: 42, name: "p", peerName: nil, cwd: "/tmp", profile: profile, status: .idle,
+                       isBackground: false, statusSince: Date(), ctxRemaining: nil, startedAt: Date(timeIntervalSince1970: 500))
+    let rec = Accounts.RecordedSession(account: a2, since: 995, byLogin: true, replied: true, at: 1000)
+    equal(Accounts.place(proc, started: 500, history: history, recorded: rec,
+                         facts: Accounts.TranscriptFacts(logins: [], first: 1200, lastReply: 1300), profileLogins: [])?.account,
+          a2, "after /clear a session keeps the account recorded for its process")
+    equal(Accounts.place(proc, started: 500, history: history, recorded: nil,
+                         facts: Accounts.TranscriptFacts(logins: [], first: 1200, lastReply: 1300), profileLogins: [])?.account,
+          nil, "with nothing recorded and a transcript that starts after the process: unknown")
+    equal(Accounts.place(proc, started: 500, history: history, recorded: nil,
+                         facts: Accounts.TranscriptFacts(logins: [], first: 501, lastReply: 1300), profileLogins: [])?.account,
+          a1, "with a transcript back to the start and no login in it: the start's account")
 
     // The state file, including the formats earlier builds wrote.
     let state = Accounts.State(profiles: ["p": Accounts.ProfileState(switches: late, checked: 37800)],
-                               sessions: ["s": Accounts.RecordedSession(account: a1, at: 40000)])
+                               processes: ["42@500000": rec], sessions: ["s": rec])
     equal(Accounts.decodeState(Accounts.encodeState(state)!), state, "the state file round-trips")
     equal(Accounts.decodeState(Data(#"{"p": {"uuid": "u-1", "email": "a@x.io", "since": 0}}"#.utf8)).profiles["p"]?.switches,
           [AccountSwitch(account: a1, since: 0)], "the first version's one entry per profile")
     equal(Accounts.decodeState(Data(#"{"p": [{"uuid": "u-1", "email": "a@x.io", "since": 0}]}"#.utf8)).profiles["p"]?.switches,
           [AccountSwitch(account: a1, since: 0)], "the second version's list per profile")
+    equal(Accounts.decodeState(Data(#"{"profiles": {}, "sessions": {"s": {"uuid": "u-1", "at": 5}}}"#.utf8)).sessions["s"]?.replied,
+          true, "the third version's session entries")
 
-    // Recorded session accounts.
-    let rec = Accounts.remember(["s": a1], in: [:], now: 1000)
-    equal(rec["s"], Accounts.RecordedSession(account: a1, at: 1000), "a live session's account is recorded")
-    equal(Accounts.remember(["s": a1], in: rec, now: 2000), rec, "unchanged: not rewritten every poll")
-    equal(Accounts.remember(["s": a2], in: rec, now: 2000)["s"]?.account, a2, "a change is")
-    equal(Accounts.remember([:], in: rec, now: 1000 + Accounts.keepSessionsFor + 1).count, 0, "dropped after a week")
+    // Recorded placements.
+    let placed = Accounts.Placement(account: a1, since: 500, byLogin: false)
+    let remembered = Accounts.remember(["s": (placed, true)], in: [:], now: 1000)
+    equal(remembered["s"]?.account, a1, "a live session's account is recorded")
+    equal(Accounts.remember(["s": (placed, true)], in: remembered, now: 2000), remembered, "unchanged: not rewritten every poll")
+    equal(Accounts.remember(["s": (placed, false)], in: remembered, now: 2000)["s"]?.replied, false, "a change is")
+    equal(Accounts.remember([:], in: remembered, now: 1000 + Accounts.keepSessionsFor + 1).count, 0, "dropped after a week")
 
     // Only the record /login writes counts as a login.
     func line(_ o: [String: Any]) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: o, options: .withoutEscapingSlashes), as: UTF8.self) }
@@ -293,6 +317,9 @@ do {
     ].joined(separator: "\n")
     equal(Accounts.loginTimes(in: Data(transcript.utf8)).map(Int.init), [1796096285, 1796055553],
           "the /login records, not the same words in a tool result or a reply")
+    let tf = Accounts.facts(in: Data(transcript.utf8))
+    equal(tf.first.map(Int.init), 1796096285, "the first record's time")
+    equal(tf.lastReply.map(Int.init), 1796104860, "the latest reply's time")
 
     // Where .claude.json lives.
     let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("acct-\(UUID().uuidString)")
@@ -353,9 +380,18 @@ do {
     equal(ended.first?.account.label, "one@x.io", "an ended session never seen running: its profile's account at the time")
     // Session A stayed on `one` after the switch, wrote its last feed, and ended.
     var afterEnd = split
-    afterEnd.endedKeys = ["a": "u-one"]
+    afterEnd.ended = ["a": Accounts.RecordedSession(account: one, since: 0, byLogin: false, replied: true, at: now)]
     let endedOnOld = SessionReader.readUsage(statusline: feeds([feed("a", "default", used: 66, ts: now)]), accounts: afterEnd)
     equal(endedOnOld.first?.account.label, "one@x.io", "an ended session's feed stays with the account recorded while it ran")
+    afterEnd.ended["a"] = Accounts.RecordedSession(account: two, since: now - 10, byLogin: true, replied: false, at: now)
+    check(SessionReader.readUsage(statusline: feeds([feed("a", "default", used: 96, ts: now)]), accounts: afterEnd).isEmpty,
+          "an ended session that had no reply after its /login: its feed is the old account's, so it is left out")
+
+    // Session s1 just ran /login to `two` and has not had a reply: its feed still holds `one`'s 96%.
+    var justLoggedIn = split
+    justLoggedIn.unconfirmed = ["s2"]
+    let pending = SessionReader.readUsage(statusline: feeds([feed("s2", "default", used: 96, ts: now)]), accounts: justLoggedIn)
+    check(pending.isEmpty, "a feed from before the first reply on the new account is not counted under it")
 
     // Two profiles on one account.
     let w = prof("work", tag: "WRK"), alt = prof("alt", tag: "ALT"), other = prof("other", tag: "OTH")
