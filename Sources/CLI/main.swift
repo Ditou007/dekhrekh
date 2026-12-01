@@ -95,7 +95,11 @@ let sessions = sections.contains("sessions") ? SessionReader.readSessions(status
 let lastPrompts = sessions.reduce(into: [String: String]()) { acc, s in
     acc[s.id] = TranscriptReader.context(for: s, statusline: statusline, prompts: 1, replies: 0, actions: 0).lastPrompt
 }
-let accounts = sections.contains("usage") ? SessionReader.readUsage(statusline: statusline) : []
+let accountMap = sections.contains("usage")
+    ? Accounts.map(sessions: SessionReader.readSessions(statusline: statusline, includeStale: true), statusline: statusline)
+    : nil
+let accounts = accountMap.map { SessionReader.readUsage(statusline: statusline, accounts: $0) } ?? []
+let sessionAccounts = sections.contains("sessions") ? (accountMap ?? Accounts.map(sessions: sessions, statusline: statusline)) : nil
 let sysMem = sections.contains("mem") ? MemoryReader.system() : nil
 let apps = sections.contains("mem") ? MemoryReader.topApps(limit: Config.topAppsLimit) : []
 async let ciResults: [RepoCI] = sections.contains("ci") ? CIClient().fetchAll() : []
@@ -255,7 +259,7 @@ if sections.contains("sessions") {
                 if r <= Config.ctxCriticalRemaining { return red(t) }
                 return r <= Config.ctxWarnRemaining ? amber(t) : dim(t)
             } ?? dim("ctx -")
-            print("  \(pad(s.name, 34)) \(s.profile.tag)  \(pad(status, tty ? 21 : 12)) \(ctx)  \(dim("pid \(s.pid)\(s.peerName.map { Config.messageable(s) ? "  message name: \($0)" : "  other profile: no SendMessage" } ?? "")"))")
+            print("  \(pad(s.name, 34)) \(s.profile.tag)\(sessionAccounts.flatMap { m in m.splitProfiles.contains { $0.profile == s.profile } ? " on " + m.label(of: s) : nil } ?? "")  \(pad(status, tty ? 21 : 12)) \(ctx)  \(dim("pid \(s.pid)\(s.peerName.map { Config.messageable(s) ? "  message name: \($0)" : "  other profile: no SendMessage" } ?? "")"))")
             if let q = Questions.pending(for: s, statusline: statusline) {
                 print("    \(amber("asks you: " + oneLine(q, max: 110)))")
             }
@@ -282,7 +286,7 @@ if sections.contains("sessions") {
 if sections.contains("usage") {
     blocks.append {
         header("Usage")
-        let groups = Accounts.groups()
+        let groups = accountMap?.groups ?? []
         // pad() truncates at its width, so leave one column past the longest value.
         let width = max(12, (groups.map(\.label.count).max() ?? 0) + 1)
         let tagWidth = (groups.map(\.tags.count).max() ?? 0) + 1
@@ -302,6 +306,7 @@ if sections.contains("usage") {
             }
             print("  \(label)  \(w(.fiveHour))   \(w(.sevenDay))   \(dim("seen \(ago(u.observedAt, now: now)) ago" + (u.costToday > 0 ? String(format: "   $%.2f in sessions active today (API prices)", u.costToday) : "")))")
         }
+        for (p, n) in accountMap?.splitProfiles ?? [] { print("  " + amber(AccountMap.splitNote(p, n))) }
     }
 }
 

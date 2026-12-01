@@ -32,6 +32,8 @@ struct Session: Identifiable {
     let isBackground: Bool
     let statusSince: Date
     let ctxRemaining: Double?
+    /// When this process started (and loaded its sign-in); nil for supervised background jobs.
+    var startedAt: Date? = nil
 }
 
 /// Why a session is waiting: the Notification hook's message (exact, instant) and the tool call
@@ -126,13 +128,15 @@ enum SessionReader {
             let supervised = rows.compactMap { row -> Session? in
                 guard row["pid"] == nil, let sid = row["sessionId"] as? String, !known.contains(sid) else { return nil }
                 let cwd = row["cwd"] as? String ?? ""
+                let started = (row["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
                 return Session(
                     id: sid, pid: 0,
                     name: row["name"] as? String ?? (cwd as NSString).lastPathComponent,
                     peerName: nil, cwd: cwd, profile: profile,
                     status: AgentsList.status(row), isBackground: true,
-                    statusSince: Date(timeIntervalSince1970: ((row["startedAt"] as? NSNumber)?.doubleValue ?? 0) / 1000),
-                    ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage
+                    statusSince: started ?? Date(timeIntervalSince1970: 0),
+                    ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
+                    startedAt: started
                 )
             }
             return fromFiles + supervised
@@ -173,36 +177,26 @@ enum SessionReader {
             status: SessionStatus(rawValue: obj["status"] as? String ?? "") ?? .unknown,
             isBackground: (obj["kind"] as? String) == "bg",
             statusSince: Date(timeIntervalSince1970: sinceMs / 1000),
-            ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage
+            ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
+            startedAt: (obj["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         )
     }
 
-    static func readUsage(statusline: StatusFeeds) -> [AccountUsage] {
-        let seen = Accounts.current()
-        return readUsage(statusline: statusline, accounts: Accounts.groups(seen: seen), switchedAt: seen.mapValues(\.since))
-    }
-
-    /// Latest rate-limit snapshot per signed-in account, from the freshest status-line write of any
-    /// profile on that account. A session keeps the limits of the account it last got a reply on, so
-    /// a profile's feeds from before it switched account (`switchedAt`, by profile name) are left out.
-    static func readUsage(statusline: StatusFeeds, accounts: [AccountGroup],
-                          switchedAt: [String: TimeInterval]) -> [AccountUsage] {
-        func group(_ feed: StatusFeed) -> AccountGroup? {
-            guard let name = feed.widgetProfile, (feed.widgetTs ?? 0) >= switchedAt[name] ?? 0 else { return nil }
-            return accounts.first { g in g.profiles.contains { $0.name == name } }
-        }
+    /// Latest rate-limit snapshot per account, from the freshest status-line write of any session
+    /// on that account.
+    static func readUsage(statusline: StatusFeeds, accounts: AccountMap) -> [AccountUsage] {
         let latest = statusline.values.reduce(into: [String: StatusFeed]()) { acc, feed in
-            guard let g = group(feed), feed.rateLimits != nil else { return }
-            if (feed.widgetTs ?? 0) > (acc[g.key]?.widgetTs ?? -1) { acc[g.key] = feed }
+            guard let k = accounts.key(of: feed), feed.rateLimits != nil else { return }
+            if (feed.widgetTs ?? 0) > (acc[k]?.widgetTs ?? -1) { acc[k] = feed }
         }
         let costToday = statusline.values.reduce(into: [String: Double]()) { acc, feed in
-            guard let g = group(feed), let ts = feed.widgetTs,
+            guard let k = accounts.key(of: feed), let ts = feed.widgetTs,
                   Calendar.current.isDateInToday(Date(timeIntervalSince1970: ts)),
                   let c = feed.cost?.totalCostUsd
             else { return }
-            acc[g.key, default: 0] += c
+            acc[k, default: 0] += c
         }
-        return accounts.compactMap { g in
+        return accounts.groups.compactMap { g in
             guard let feed = latest[g.key], let rl = feed.rateLimits else { return nil }
             return AccountUsage(
                 account: g,

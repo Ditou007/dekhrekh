@@ -29,7 +29,7 @@ private struct SessionRow: View {
     var body: some View {
         HoverRow(action: { TerminalFocus.focus(session) }) {
             VStack(alignment: .leading, spacing: 2) {
-                SessionLine(session: session, asking: store.questions[session.id] != nil, now: store.now)
+                SessionLine(session: session, account: store.accountLabel(session), asking: store.questions[session.id] != nil, now: store.now)
                 if let agents = store.subagents[session.id] {
                     detail(Text("\(agents.count) subagent\(agents.count == 1 ? "" : "s") running: \(agents.map(\.description).joined(separator: ", "))"),
                            color: Palette.busy)
@@ -133,8 +133,8 @@ private struct SessionRow: View {
     }
 
     private func moveButton(to target: Profile) -> some View {
-        let seen = Move.seen(target, store.usage)
-        let mine = store.accountLabel(session.profile)
+        let seen = Move.seen(store.accounts.key(of: target), store.usage)
+        let mine = store.accountLabel(session)
         let theirs = store.accountLabel(target)
         let help = "\(mine) is near its usage limit. Exits this session and resumes the same conversation on the \(target.name) profile (\(theirs)) in a new Ghostty tab, same folder, model and effort. Only when the session is between turns."
         return Button("Continue on \(theirs)" + (seen ? "" : " (limits not seen)")) { store.move(session, to: target) }
@@ -146,6 +146,8 @@ private struct SessionRow: View {
 
 private struct SessionLine: View {
     let session: Session
+    /// The account this session runs on, which can differ from its profile's current sign-in.
+    let account: String
     let asking: Bool
     let now: Date
 
@@ -168,6 +170,7 @@ private struct SessionLine: View {
                 .tracking(0.5)
                 .foregroundColor(Palette.faint)
                 .frame(width: 26)
+                .help("\(session.profile.name) profile, on \(account)")
             ContextMeter(remaining: session.ctxRemaining)
         }
     }

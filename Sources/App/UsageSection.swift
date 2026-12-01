@@ -7,8 +7,15 @@ struct UsageSection: View {
         PanelSection {
             SectionLabel(title: "Usage")
             VStack(spacing: 8) {
-                ForEach(store.accounts, id: \.key) { g in
+                ForEach(store.accounts.groups, id: \.key) { g in
                     UsageRow(store: store, account: g, usage: store.usage.first { $0.account.key == g.key })
+                }
+                ForEach(store.accounts.splitProfiles, id: \.profile) { split in
+                    Text(AccountMap.splitNote(split.profile, split.accounts))
+                        .font(Fonts.small)
+                        .foregroundColor(Palette.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.horizontal, 6)

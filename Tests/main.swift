@@ -229,16 +229,42 @@ do {
     equal(Accounts.parse(Data(#"{"numStartups": 3}"#.utf8)), .signedOut, "no oauthAccount: signed out")
     equal(Accounts.parse(Data(#"{"numStartups": 3, "oauth"#.utf8)), .unreadable, "caught mid-write")
 
-    // What was seen before, folded with a new read.
+    // A profile's history of switches.
     let a2 = SignedInAccount(uuid: "u-2", email: "b@x.io")
-    equal(Accounts.update(nil, with: .signedIn(a1), now: 500), Accounts.Seen(account: a1, since: 0),
-          "first sighting: existing feeds count")
-    let seen1 = Accounts.Seen(account: a1, since: 0)
-    equal(Accounts.update(seen1, with: .signedIn(a1), now: 500), seen1, "same account: unchanged")
-    equal(Accounts.update(seen1, with: .signedIn(a2), now: 500), Accounts.Seen(account: a2, since: 500),
-          "after /login: a new account from now")
-    equal(Accounts.update(seen1, with: .unreadable, now: 500), seen1, "an unreadable read keeps the last account")
-    equal(Accounts.update(seen1, with: .signedOut, now: 500), Accounts.Seen(account: nil, since: 500), "signed out")
+    let first = Accounts.update([], with: .signedIn(a1), now: 500)
+    equal(first, [AccountSwitch(account: a1, since: 0)], "first sighting: counts from the start")
+    equal(Accounts.update(first, with: .signedIn(a1), now: 600), first, "same account: no new entry")
+    let switched = Accounts.update(first, with: .signedIn(a2), now: 700)
+    equal(switched, [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 700)], "a switch is added")
+    equal(Accounts.update(switched, with: .unreadable, now: 800), switched, "an unreadable read changes nothing")
+    equal(Accounts.update(switched, with: .signedOut, now: 800).last, AccountSwitch(account: nil, since: 800), "signed out")
+    let long = (1...30).reduce(first) { h, i in
+        Accounts.update(h, with: .signedIn(SignedInAccount(uuid: "u-\(i % 2 + 1)", email: nil)), now: Double(1000 + i))
+    }
+    equal(long.count, Accounts.maxHistory, "history is capped")
+
+    // Which account a session runs on.
+    let history = [AccountSwitch(account: a1, since: 0), AccountSwitch(account: a2, since: 1000)]
+    equal(Accounts.account(startedAt: 500, logins: [], history: history), a1, "started before the switch: keeps the old account")
+    equal(Accounts.account(startedAt: 1500, logins: [], history: history), a2, "started after it: the new one")
+    equal(Accounts.account(startedAt: 500, logins: [990], history: history), a2, "its own /login caused the switch")
+    equal(Accounts.account(startedAt: 500, logins: [600], history: history), a1,
+          "a /login long before someone else's switch is not that switch")
+    equal(Accounts.account(startedAt: 1500, logins: [100], history: history), a2, "logins before the start do not count")
+    equal(Accounts.account(startedAt: 500, logins: [], history: []), nil, "no history: unknown")
+
+    // Only the record /login writes counts as a login.
+    func line(_ o: [String: Any]) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: o, options: .withoutEscapingSlashes), as: UTF8.self) }
+    let stdout = "<local-command-stdout>Login successful</local-command-stdout>"
+    let transcript = [
+        line(["type": "system", "subtype": "local_command", "content": stdout, "timestamp": "2026-12-01T03:38:05.944Z"]),
+        line(["type": "user", "message": ["role": "user", "content": stdout], "timestamp": "2026-11-30T16:19:13.566Z"]),
+        line(["type": "user", "message": ["role": "user", "content": [["type": "tool_result", "content": "grep: " + stdout]]],
+              "timestamp": "2026-12-01T06:00:00.000Z"]),
+        line(["type": "assistant", "message": ["content": "It printed " + stdout], "timestamp": "2026-12-01T06:01:00.000Z"]),
+    ].joined(separator: "\n")
+    equal(Accounts.loginTimes(in: Data(transcript.utf8)).map(Int.init), [1796096285, 1796055553],
+          "the /login records, not the same words in a tool result or a reply")
 
     // Where .claude.json lives.
     let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("acct-\(UUID().uuidString)")
@@ -257,27 +283,17 @@ do {
     equal(Accounts.configFile(claudeDir: dotClaude, home: home), inside, "unless it is the one written last")
     try? FileManager.default.removeItem(at: home)
 
-    let work = Profile(name: "work", title: "Work", tag: "WRK", claudeDir: URL(fileURLWithPath: "/tmp/w"),
-                      launch: "claude", group: "work")
-    let alt = Profile(name: "alt", title: "Alt", tag: "ALT", claudeDir: URL(fileURLWithPath: "/tmp/m"),
-                      launch: "claude --m", group: "work")
-    let other = Profile(name: "other", title: "Other", tag: "OTH", claudeDir: URL(fileURLWithPath: "/tmp/o"),
-                        launch: "claude --o", group: "work")
-    let shared = SignedInAccount(uuid: "u-1", email: "me@work.io")
-    let seen = ["work": Accounts.Seen(account: shared, since: 0), "alt": Accounts.Seen(account: shared, since: 0)]
-    let groups = Accounts.groups([work, alt, other], seen: seen)
-    equal(groups.map(\.key), ["u-1", "profile:other"], "two profiles on one account make one group")
-    equal(groups.map(\.label), ["me@work.io", "Other"], "label is the signed-in email; the title only as a fallback")
-    equal(groups[0].tags, "WRK, ALT", "both profiles listed under the account")
-
-    var relogged = seen
-    relogged["work"] = Accounts.Seen(account: SignedInAccount(uuid: "u-2", email: "new@work.io"), since: 100)
-    equal(Accounts.groups([work, alt, other], seen: relogged).map(\.label), ["new@work.io", "me@work.io", "Other"],
-          "after /login the label follows the account")
-
-    func feed(_ profile: String, used: Double, ts: Double, cost: Double) -> StatusFeed {
+    func prof(_ name: String, tag: String = "", group: String = "g") -> Profile {
+        // No title in the config: the name stands in, as UserConfig does.
+        Profile(name: name, title: name, tag: tag, claudeDir: URL(fileURLWithPath: "/tmp/\(name)"), launch: "claude", group: group)
+    }
+    func sess(_ id: String, _ p: Profile) -> Session {
+        Session(id: id, pid: 1, name: id, peerName: nil, cwd: "/tmp", profile: p, status: .idle,
+                isBackground: false, statusSince: Date(), ctxRemaining: nil, startedAt: Date())
+    }
+    func feed(_ sid: String, _ profile: String, used: Double, ts: Double, cost: Double = 1) -> StatusFeed {
         let json = """
-        {"session_id": "\(UUID().uuidString)", "widget_profile": "\(profile)", "widget_ts": \(ts),
+        {"session_id": "\(sid)", "widget_profile": "\(profile)", "widget_ts": \(ts),
          "cost": {"total_cost_usd": \(cost)},
          "rate_limits": {"five_hour": {"used_percentage": \(used), "resets_at": 4000000000}}}
         """
@@ -285,34 +301,66 @@ do {
     }
     func feeds(_ list: [StatusFeed]) -> StatusFeeds { Dictionary(uniqueKeysWithValues: list.map { ($0.sessionId, $0) }) }
     let now = Date().timeIntervalSince1970
-    let usage = SessionReader.readUsage(
-        statusline: feeds([feed("work", used: 54, ts: now - 60, cost: 1), feed("alt", used: 61, ts: now, cost: 2),
-                           feed("other", used: 10, ts: now, cost: 4)]),
-        accounts: groups, switchedAt: [:])
-    equal(usage.count, 2, "one usage line per account")
-    equal(usage.first?.account.key, "u-1", "the shared account")
-    equal(usage.first?.fiveHour?.usedPercent, 61, "the freshest feed from either profile wins")
-    equal(usage.first?.costToday, 3, "cost adds up across the account's profiles")
+    let one = SignedInAccount(uuid: "u-one", email: "one@x.io")
+    let two = SignedInAccount(uuid: "u-two", email: "two@x.io")
 
-    // work switched to alt's account 10 minutes ago; an idle session there still holds
-    // the old account's limits but redrew its status line a moment ago.
-    let afterLogin = SessionReader.readUsage(
-        statusline: feeds([feed("work", used: 90, ts: now, cost: 7), feed("alt", used: 40, ts: now - 30, cost: 2)]),
-        accounts: groups, switchedAt: ["work": now - 600])
-    equal(afterLogin.first?.fiveHour?.usedPercent, 90, "a feed written after the switch counts")
-    let stale = SessionReader.readUsage(
-        statusline: feeds([feed("work", used: 90, ts: now - 900, cost: 7), feed("alt", used: 40, ts: now - 30, cost: 2)]),
-        accounts: groups, switchedAt: ["work": now - 600])
-    equal(stale.first?.fiveHour?.usedPercent, 40, "a feed from before the switch is the old account's: left out")
-    equal(stale.first?.costToday, 2, "and so is its cost")
+    // Two sessions in one profile on different accounts: s1 started before a /login elsewhere in the
+    // profile moved its file to `two`.
+    let p = prof("default")
+    let s1 = sess("s1", p), s2 = sess("s2", p)
+    let split = Accounts.map(profiles: [p], histories: ["default": [AccountSwitch(account: one, since: 0),
+                                                                    AccountSwitch(account: two, since: now - 60)]],
+                             sessions: [s1, s2], sessionAccounts: ["s1": one, "s2": two])
+    equal(split.groups.map(\.label), ["two@x.io", "one@x.io"], "each account a session runs on gets a line")
+    equal(split.label(of: s1), "one@x.io", "the session keeps its own account")
+    equal(split.label(of: p), "two@x.io", "the profile's file names the newest sign-in")
+    equal(split.splitProfiles.map(\.accounts), [2], "the profile is flagged as split")
+    check(AccountMap.splitNote(p, 2).hasPrefix("default: 2 accounts in this profile"), "and says so, by name when there is no tag")
+    let splitUsage = SessionReader.readUsage(
+        statusline: feeds([feed("s1", "default", used: 70, ts: now), feed("s2", "default", used: 10, ts: now - 5)]),
+        accounts: split)
+    equal(splitUsage.map(\.account.label), ["two@x.io", "one@x.io"], "usage per account")
+    equal(splitUsage.map { $0.fiveHour?.usedPercent }, [10, 70], "each session's limits under its own account")
+    let ended = SessionReader.readUsage(statusline: feeds([feed("gone", "default", used: 55, ts: now - 600)]), accounts: split)
+    equal(ended.first?.account.label, "one@x.io", "an ended session's feed goes to the account its profile had then")
 
-    let s = Session(id: "s1", pid: 1, name: "x", peerName: nil, cwd: "/tmp", profile: work, status: .idle,
-                    isBackground: false, statusSince: Date(), ctxRemaining: nil)
-    equal(Move.targets(for: s, usage: usage, accounts: groups, profiles: [work, alt, other]).map(\.name), ["other"],
-          "a profile on the same account is not a move target")
-    equal(Move.sameAccount(as: s, accounts: groups, profiles: [work, alt, other]).map(\.name), ["alt"],
-          "same-account profiles are named for the refusal")
-    equal(Move.used(alt, usage), 61, "a profile's usage is its account's")
+    // Two profiles on one account.
+    let w = prof("work", tag: "WRK"), alt = prof("alt", tag: "ALT"), other = prof("other", tag: "OTH")
+    let shared = Accounts.map(profiles: [w, alt, other],
+                              histories: ["work": [AccountSwitch(account: one, since: 0)],
+                                          "alt": [AccountSwitch(account: one, since: 0)],
+                                          "other": [AccountSwitch(account: two, since: 0)]],
+                              sessions: [], sessionAccounts: [:])
+    equal(shared.groups.map(\.label), ["one@x.io", "two@x.io"], "two profiles on one account share a line")
+    equal(shared.groups[0].tags, "WRK, ALT", "both profiles listed under it")
+    check(shared.splitProfiles.isEmpty, "nothing is split")
+    let sharedUsage = SessionReader.readUsage(
+        statusline: feeds([feed("a", "work", used: 54, ts: now - 60, cost: 1), feed("b", "alt", used: 61, ts: now, cost: 2)]),
+        accounts: shared)
+    equal(sharedUsage.first?.fiveHour?.usedPercent, 61, "the freshest feed from either profile wins")
+    equal(sharedUsage.first?.costToday, 3, "cost adds up across the account's profiles")
+
+    // A profile with no oauthAccount.
+    let none = Accounts.map(profiles: [prof("bare")], histories: ["bare": [AccountSwitch(account: nil, since: 0)]],
+                            sessions: [], sessionAccounts: [:])
+    equal(none.groups.map(\.key), ["profile:bare"], "keyed by the profile")
+    equal(none.groups.map(\.label), ["bare"], "labelled with its title, which defaults to its name")
+
+    // Move and handoff go by the session's account.
+    let ws = sess("ws", w)
+    let mixed = Accounts.map(profiles: [w, alt, other],
+                             histories: ["work": [AccountSwitch(account: two, since: 0)],
+                                         "alt": [AccountSwitch(account: one, since: 0)],
+                                         "other": [AccountSwitch(account: two, since: 0)]],
+                             sessions: [ws], sessionAccounts: ["ws": one])
+    let usageAB = SessionReader.readUsage(statusline: feeds([feed("ws", "work", used: 90, ts: now)]), accounts: mixed)
+    equal(Move.targets(for: ws, usage: usageAB, accounts: mixed, profiles: [w, alt, other]).map(\.name), ["other"],
+          "a profile whose sign-in is the session's own account is not a target")
+    equal(Move.sameAccount(as: ws, accounts: mixed, profiles: [w, alt, other]).map(\.name), ["alt"], "named for the refusal")
+    equal(Move.used(mixed.key(of: ws), usageAB), 90, "headroom is the session's account's")
+    check(Move.handoffNote(for: ws, usage: usageAB, accounts: mixed)?.contains("starts on two@x.io") == true,
+          "handoff warns that the new session lands on the profile's other account")
+    check(Move.handoffNote(for: sess("as", alt), usage: usageAB, accounts: mixed) == nil, "no note when they match")
 }
 
 // MARK: Claims

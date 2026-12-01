@@ -33,8 +33,7 @@ It watches the sessions you start in your own terminal. There is no wrapper to a
   pane), or to its project window in VS Code, Cursor, Windsurf, Zed or a JetBrains IDE.
 - **Usage.** 5-hour and 7-day limits, when you will hit them at the current rate, a chime at 75% and
   90%, and the running cost of today's sessions at API prices. One line per account, labelled with
-  the email each profile is signed in to (read from its `.claude.json`), so profiles on the same
-  account share a line and a `/login` shows up without a config change.
+  its email, counting each session under the account it actually runs on (see [Accounts](#accounts)).
 - **CI and pull requests** for the repos you list: failing runs, PRs waiting on your review, and your
   own PRs that are failing or ready to merge.
 - **Memory**, with the apps using the most and a hint when a restart would help.
@@ -97,13 +96,40 @@ server sections. To change that, create `~/.config/dekhrekh/config.json`. Every 
 
 | Key | Meaning |
 |-----|---------|
-| `profiles` | One per Claude Code config folder. `launch` starts Claude Code with that profile (used by handoff, restore and move); `tag` labels its sessions. `title` names the profile's usage line only when its signed-in account can't be read; otherwise the account's email is shown. `group`: profiles in the same group can take over each other's sessions when one nears its usage limit (two work accounts, not work and personal). Moving needs the profiles to share `projects/` (a symlink), where the conversations live. |
+| `profiles` | One per Claude Code config folder. `launch` starts Claude Code with that profile (used by handoff, restore and move); `tag` labels its sessions. `title` names the profile's usage line only when its signed-in account can't be read; otherwise the account's email is shown (see [Accounts](#accounts)). `group`: profiles in the same group can take over each other's sessions when one nears its usage limit (two work accounts, not work and personal). Moving needs the profiles to share `projects/` (a symlink), where the conversations live. |
 | `repos` | GitHub repos to watch. `ghUser` picks a `gh` account if you have several. With `actors` or `branches`, only those runs count. |
 | `server` | Turns on the server card. `parked` lists machines stopped on purpose. |
 | `stateDir` | Where Dekhrekh keeps its files (default `~/.claude/state/dekhrekh`). |
 | `shortcuts` | Global shortcuts: `jump` brings the next session that needs you to the front (press again to move on), `panel` shows or hides the panel. Defaults `{"jump": "ctrl+opt+j", "panel": "ctrl+opt+l"}`; the menu says if another app already holds one. |
 
 `dekhrekh config` shows what was loaded. Restart the app after editing.
+
+### Accounts
+
+A profile's `.claude.json` names the account a *new* session there starts on. A session that is
+already running keeps the account it started on, or the one it last ran `/login` with, even after
+another session in the same profile signs in elsewhere. Claude Code's own `/status` reads the
+shared file, so it can name an account the session is not using.
+
+So Dekhrekh works out each session's account from when it started and from the `/login` records in
+its transcript, against the history of its profile's `.claude.json` (kept in the state folder,
+`accounts.json`), and counts its usage there. When that cannot be read it falls back to the
+profile's current account, then to `title`.
+
+All of these work, with or without a config file:
+
+- **One profile** (`~/.claude`, or `CLAUDE_CONFIG_DIR` set to anything): one usage line per account
+  its sessions run on.
+- **Several profiles on different accounts**: one line each; `move` can switch between them.
+- **Several profiles on one account**: one shared line listing every profile. `move` skips them:
+  switching would free no headroom.
+- **Sessions of one profile on different accounts** (after a `/login` in one of them): each counts
+  under its own account, and the usage section says "2 accounts in this profile". Handoff warns
+  when the new session would start on a different account from the one it replaces.
+
+Recommended, not required: keep one account per config folder, and switch account by starting
+Claude Code with another folder rather than with `/login`. Then every session in a profile is on
+the same account, and `/status` matches.
 
 <details>
 <summary>Server card JSON</summary>
