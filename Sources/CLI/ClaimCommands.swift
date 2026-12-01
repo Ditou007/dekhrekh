@@ -15,7 +15,7 @@ func runClaim(args: [String]) -> Never {
         FileHandle.standardError.write("dekhrekh claim: run this from inside a Claude session (its shell tool)\n".data(using: .utf8)!)
         exit(2)
     }
-    if let why = ambiguousClaim(parsed, runningSubagents: Claims.claimHolders(of: me, statusline: statusline)) {
+    if let why = ambiguousClaim(parsed, runningSubagents: Claims.claimHolders(of: me, statusline: statusline) ?? []) {
         FileHandle.standardError.write("\(why)\n".data(using: .utf8)!)
         exit(3)
     }

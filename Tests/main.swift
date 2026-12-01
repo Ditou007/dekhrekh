@@ -320,6 +320,11 @@ do {
     let tf = Accounts.facts(in: Data(transcript.utf8))
     equal(tf.first.map(Int.init), 1796096285, "the first record's time")
     equal(tf.lastReply.map(Int.init), 1796104860, "the latest reply's time")
+    let errorReply = line(["type": "assistant", "isApiErrorMessage": true,
+                           "message": ["model": "<synthetic>", "content": "You've hit your limit"],
+                           "timestamp": "2026-12-01T07:00:00.000Z"])
+    equal(Accounts.facts(in: Data((transcript + "\n" + errorReply).utf8)).lastReply.map(Int.init), 1796104860,
+          "an error written in the assistant's place is not a reply")
 
     // Where .claude.json lives.
     let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("acct-\(UUID().uuidString)")
@@ -540,6 +545,16 @@ do {
     let mc = Accounts.map(profiles: [r], sessions: [c], statusline: stc)
     equal(mc.label(of: c), "y@e2e.io", "a session that cannot be placed keeps the profile's label")
     equal(used(stc, mc), [], "but its limits are not counted under the profile's account")
+    let mcEnded = Accounts.map(profiles: [r], sessions: [], statusline: stc)
+    equal(used(stc, mcEnded), [], "nor after it has ended")
+
+    // A feed written while a switch went unobserved, by a session never seen running.
+    let gapJSON = """
+    {"session_id": "e2e-never-\(tag)", "widget_profile": "\(r.name)", "widget_ts": \(now - 400),
+     "rate_limits": {"five_hour": {"used_percentage": 4, "resets_at": 4000000000}}}
+    """
+    equal(mcEnded.key(of: StatusFeed.decode(Data(gapJSON.utf8))!), nil,
+          "a feed from inside an unobserved switch is not given to either account")
 
     try? fm.removeItem(at: root)
 }
@@ -582,6 +597,7 @@ do {
     equal(Claims.agents(of: sid).count, 1, "leaves its subagents' claims")
     let running = [RunningSubagent(agentId: "a1", description: "b2", lastActive: Date())]
     equal(Claims.agents(of: sid, running: running).count, 1, "listed while subagents run")
+    equal(Claims.agents(of: sid, running: nil).count, 1, "subagents unknown (no transcript found): claims kept")
     equal(Claims.agents(of: sid, running: []).count, 0, "none running: left-over claims are not listed")
     equal(Claims.agents(of: sid).count, 0, "and are removed")
 }

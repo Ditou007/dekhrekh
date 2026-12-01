@@ -62,17 +62,19 @@ enum Claims {
     /// Longer than `Subagents.staleSeconds`: one in a long build is quiet but still working.
     static let keepQuietAgentClaims: TimeInterval = 86400
 
-    /// The subagents whose claims should still be listed.
-    static func claimHolders(of s: Session, statusline: StatusFeeds) -> [RunningSubagent] {
-        Subagents.running(for: s, statusline: statusline, quietFor: keepQuietAgentClaims)
+    /// The subagents whose claims should still be listed; nil when the session's transcript, and so
+    /// its subagents, cannot be found.
+    static func claimHolders(of s: Session, statusline: StatusFeeds) -> [RunningSubagent]? {
+        guard TranscriptReader.path(sessionId: s.id, statusline: statusline) != nil else { return nil }
+        return Subagents.running(for: s, statusline: statusline, quietFor: keepQuietAgentClaims)
     }
 
     /// Claims made by this session's subagents, oldest first. A subagent that ends without `--clear`
     /// leaves its file behind, so once the session has none unfinished (`running` empty, from
     /// `claimHolders`) they are removed instead of listed.
-    static func agents(of sessionId: String, running: [RunningSubagent]) -> [Claim] {
+    static func agents(of sessionId: String, running: [RunningSubagent]?) -> [Claim] {
         let all = agents(of: sessionId)
-        guard running.isEmpty else { return all }
+        guard running?.isEmpty == true else { return all }
         all.forEach { clear(sessionId, agent: $0.agent) }
         return []
     }

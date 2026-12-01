@@ -41,6 +41,8 @@ struct AccountMap {
     let sessionKeys: [String: String]
     /// What was last worked out for each session while it ran, for feeds of ended sessions.
     var ended: [String: Accounts.RecordedSession] = [:]
+    /// Sessions, live or ended, that could not be placed on either side of an unobserved switch.
+    var unplaced: Set<String> = []
     /// Live sessions whose feed may hold another account's limits: no reply yet since their own
     /// `/login`, or not placeable on either side of an unobserved switch.
     var unconfirmed: Set<String> = []
@@ -73,9 +75,13 @@ struct AccountMap {
     func key(of feed: StatusFeed) -> String? {
         if unconfirmed.contains(feed.sessionId) { return nil }
         if let k = sessionKeys[feed.sessionId] { return k }
+        if unplaced.contains(feed.sessionId) { return nil }
         if let r = ended[feed.sessionId] { return r.replied ? r.account.uuid : nil }
         guard let name = feed.widgetProfile else { return nil }
-        let at = histories[name]?.last { $0.since <= feed.widgetTs ?? 0 }
+        let ts = feed.widgetTs ?? 0
+        // Written while a switch went unobserved: either account's.
+        if histories[name]?.contains(where: { $0.earliest < ts && ts < $0.since }) == true { return nil }
+        let at = histories[name]?.last { $0.since <= ts }
         return at?.account?.uuid ?? profileKeys[name]
     }
 }
@@ -249,12 +255,18 @@ enum Accounts {
             else { continue }
             if out.first == nil { out.first = ts }
             if isLogin && isLoginRecord(o) { out.logins.append(ts) }
-            if o["type"] as? String == "assistant" { out.lastReply = max(out.lastReply ?? ts, ts) }
+            if o["type"] as? String == "assistant" && !isSyntheticReply(o) { out.lastReply = max(out.lastReply ?? ts, ts) }
         }
         return out
     }
 
     static func loginTimes(in data: Data) -> [TimeInterval] { facts(in: data).logins }
+
+    /// An error Claude Code writes in the assistant's place (a limit or API error). No request
+    /// succeeded, so the session's limits were not refreshed.
+    static func isSyntheticReply(_ o: [String: Any]) -> Bool {
+        o["isApiErrorMessage"] as? Bool == true || (o["message"] as? [String: Any])?["model"] as? String == "<synthetic>"
+    }
 
     /// The record `/login` itself writes, whose whole content is its output. The same words inside
     /// a tool result or a message (a session reading another transcript, say) are not a login.
@@ -337,14 +349,19 @@ enum Accounts {
         }
         let processes = remember(byProcess.mapValues { ($0, true) }, in: stored.processes, now: now)
         let ended = remember(bySession, in: stored.sessions, now: now)
+        // Kept after they end, so their feeds stay uncounted; a session placed later leaves the list.
+        let unplacedNow = stored.unplaced.filter { now - $0.value < keepSessionsFor && placements[$0.key] == nil }
+            .merging(unplaced.map { ($0, stored.unplaced[$0] ?? now) }) { old, _ in old }
         let profileState = stored.profiles.merging(states) { _, new in new }
-        if profileState != stored.profiles || processes != stored.processes || ended != stored.sessions {
-            saveState(State(profiles: profileState, processes: processes, sessions: ended))
+        if profileState != stored.profiles || processes != stored.processes || ended != stored.sessions
+            || unplacedNow != stored.unplaced {
+            saveState(State(profiles: profileState, processes: processes, sessions: ended, unplaced: unplacedNow))
         }
         var m = map(profiles: profiles, histories: histories, sessions: sessions,
                     sessionAccounts: placements.mapValues { Optional($0.account) })
         m.ended = ended
-        m.unconfirmed = Set(bySession.filter { !$0.value.1 }.keys).union(unplaced)
+        m.unconfirmed = Set(bySession.filter { !$0.value.1 }.keys)
+        m.unplaced = Set(unplacedNow.keys)
         return m
     }
 
@@ -412,6 +429,8 @@ enum Accounts {
         var processes: [String: RecordedSession] = [:]
         /// By session id: for feeds of sessions that have ended.
         var sessions: [String: RecordedSession] = [:]
+        /// Session ids that could not be placed, with when that was first found.
+        var unplaced: [String: TimeInterval] = [:]
     }
 
     private static func account(_ v: [String: Any]) -> SignedInAccount? {
@@ -449,7 +468,8 @@ enum Accounts {
                              checked: (v["checked"] as? NSNumber)?.doubleValue)
             },
             processes: recorded(o["processes"]),
-            sessions: recorded(o["sessions"])
+            sessions: recorded(o["sessions"]),
+            unplaced: (o["unplaced"] as? [String: NSNumber] ?? [:]).mapValues(\.doubleValue)
         )
     }
 
@@ -472,7 +492,7 @@ enum Accounts {
             return v
         }
         let o: [String: Any] = ["profiles": profiles, "processes": s.processes.mapValues(record),
-                                "sessions": s.sessions.mapValues(record)]
+                                "sessions": s.sessions.mapValues(record), "unplaced": s.unplaced]
         return try? JSONSerialization.data(withJSONObject: o, options: .sortedKeys)
     }
 
