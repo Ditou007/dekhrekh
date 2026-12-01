@@ -35,6 +35,8 @@ final class Store: ObservableObject {
     @Published private(set) var restoreError: String?
     private var notifyWatcher: DispatchSourceFileSystemObject?
     @Published private(set) var usage: [AccountUsage] = []
+    /// Profiles grouped by the account each is signed in to, re-read every poll so a /login shows.
+    @Published private(set) var accounts = AccountMap(groups: [], profileKeys: [:], sessionKeys: [:])
     @Published private(set) var ci: [RepoCI] = []
     @Published private(set) var now = Date()
     @Published private(set) var homelab: HomelabStatus?
@@ -156,12 +158,13 @@ final class Store: ObservableObject {
         if !asking.subtracting(knownAsking).isEmpty { chime(.newWaiting) }
         knownAsking = asking
         waitReasons = scan.waitReasons
+        accounts = scan.accounts
         usage = scan.usage
         let crossed = Set(usage.flatMap { u in
             UsageWindow.allCases.flatMap { window -> [String] in
                 guard let w = u[window] else { return [] }
                 return Self.limitChimeAt.filter { w.usedPercent >= $0 }
-                    .map { "\(u.profile.name) \(window.rawValue) \(Int($0)) \(Int(w.resetsAt.timeIntervalSince1970))" }
+                    .map { "\(u.account.key) \(window.rawValue) \(Int($0)) \(Int(w.resetsAt.timeIntervalSince1970))" }
             }
         })
         if let before = crossedLimits, !crossed.subtracting(before).isEmpty { chime(.limitCrossed) }
@@ -216,7 +219,8 @@ final class Store: ObservableObject {
     /// `relay` hands off even with subagents running: the old session stays open to forward their
     /// results instead of the handoff being refused.
     func handoff(_ s: Session, relay: Bool = false) {
-        let op = beginStatus(s, "Handing off: asking the session to write its handoff...")
+        let note = Move.handoffNote(for: s, usage: usage, accounts: accounts).map { " Note: \($0)." } ?? ""
+        let op = beginStatus(s, "Handing off: asking the session to write its handoff..." + note)
         let statusline = SessionReader.readStatusline()
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Handoff.run(s, statusline: statusline, force: relay) { line in
@@ -224,7 +228,7 @@ final class Store: ObservableObject {
             }
             DispatchQueue.main.async {
                 switch result {
-                case .success: self.finishStatus(s, op, "Handed off: the new session is open in Ghostty.")
+                case .success: self.finishStatus(s, op, "Handed off: the new session is open in Ghostty." + note)
                 case .failure(let why): self.finishStatus(s, op, "Handoff not done: \(why)")
                 }
             }
@@ -232,19 +236,23 @@ final class Store: ObservableObject {
     }
 
     /// The account this session can continue on, when its own is near a limit.
-    func moveTarget(_ s: Session) -> Profile? { Move.offer(for: s, usage: usage) }
+    func moveTarget(_ s: Session) -> Profile? { Move.offer(for: s, usage: usage, accounts: accounts) }
+
+    func accountLabel(_ p: Profile) -> String { accounts.label(of: p) }
+    func accountLabel(_ s: Session) -> String { accounts.label(of: s) }
 
     func move(_ s: Session, to target: Profile) {
-        let op = beginStatus(s, "Moving to \(target.title)...")
+        let op = beginStatus(s, "Moving to \(self.accountLabel(target))...")
         let statusline = SessionReader.readStatusline()
         let usage = self.usage
+        let accounts = self.accounts
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Move.run(s, to: target, statusline: statusline, usage: usage, force: false) { line in
+            let result = Move.run(s, to: target, statusline: statusline, usage: usage, accounts: accounts, force: false) { line in
                 DispatchQueue.main.async { self.setStatus(s, op, "Moving: " + line) }
             }
             DispatchQueue.main.async {
                 switch result {
-                case .success(let p): self.finishStatus(s, op, "Continues on \(p.title) in a new Ghostty tab.")
+                case .success(let p): self.finishStatus(s, op, "Continues on \(p.name) (\(self.accountLabel(p))) in a new Ghostty tab.")
                 case .failure(let why): self.finishStatus(s, op, "Not moved: \(why)")
                 }
             }
@@ -315,7 +323,7 @@ final class Store: ObservableObject {
 
     func limitETA(_ u: AccountUsage, _ window: UsageWindow) -> Date? {
         guard let w = u[window], w.resetsAt > now else { return nil }
-        return UsageHistory.limitETA(profile: u.profile, window: window, current: w, samples: usageSamples, now: now)
+        return UsageHistory.limitETA(account: u.account.key, window: window, current: w, samples: usageSamples, now: now)
     }
 
     var swapHot: Bool { (memory?.swapUsedBytes ?? 0) >= Config.swapWarnBytes }

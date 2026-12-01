@@ -32,7 +32,8 @@ It watches the sessions you start in your own terminal. There is no wrapper to a
   "your turn". Click a session to jump to its tab in Ghostty, iTerm2 or Terminal.app (and its tmux
   pane), or to its project window in VS Code, Cursor, Windsurf, Zed or a JetBrains IDE.
 - **Usage.** 5-hour and 7-day limits, when you will hit them at the current rate, a chime at 75% and
-  90%, and the running cost of today's sessions at API prices.
+  90%, and the running cost of today's sessions at API prices. One line per account, labelled with
+  its email, counting each session under the account it actually runs on (see [Accounts](#accounts)).
 - **CI and pull requests** for the repos you list: failing runs, PRs waiting on your review, and your
   own PRs that are failing or ready to merge.
 - **Memory**, with the apps using the most and a hint when a restart would help.
@@ -95,13 +96,45 @@ server sections. To change that, create `~/.config/dekhrekh/config.json`. Every 
 
 | Key | Meaning |
 |-----|---------|
-| `profiles` | One per Claude Code config folder. `launch` starts Claude Code with that profile (used by handoff, restore and move); `tag` labels its sessions. `group`: profiles in the same group can take over each other's sessions when one nears its usage limit (two work accounts, not work and personal). Moving needs the profiles to share `projects/` (a symlink), where the conversations live. |
+| `profiles` | One per Claude Code config folder. `launch` starts Claude Code with that profile (used by handoff, restore and move); `tag` labels its sessions. `title` names the profile's usage line only when its signed-in account can't be read; otherwise the account's email is shown (see [Accounts](#accounts)). `group`: profiles in the same group can take over each other's sessions when one nears its usage limit (two work accounts, not work and personal). Moving needs the profiles to share `projects/` (a symlink), where the conversations live. |
 | `repos` | GitHub repos to watch. `ghUser` picks a `gh` account if you have several. With `actors` or `branches`, only those runs count. |
 | `server` | Turns on the server card. `parked` lists machines stopped on purpose. |
 | `stateDir` | Where Dekhrekh keeps its files (default `~/.claude/state/dekhrekh`). |
 | `shortcuts` | Global shortcuts: `jump` brings the next session that needs you to the front (press again to move on), `panel` shows or hides the panel. Defaults `{"jump": "ctrl+opt+j", "panel": "ctrl+opt+l"}`; the menu says if another app already holds one. |
 
 `dekhrekh config` shows what was loaded. Restart the app after editing.
+
+### Accounts
+
+A profile's `.claude.json` names the account a *new* session there starts on. A session that is
+already running keeps the account it started on, or the one it last ran `/login` with, even after
+another session in the same profile signs in elsewhere. Claude Code's own `/status` reads the
+shared file, so it can name an account the session is not using.
+
+So Dekhrekh works out each session's account from when it started and from the `/login` records in
+its transcript, against the history of its profile's `.claude.json` (kept in the state folder,
+`accounts.json`), and counts its usage there. When that cannot be read it falls back to the
+profile's current account, then to `title`.
+
+It only sees switches while it runs (the panel, or any `dekhrekh` command). On its first run every
+running session is taken to be on its profile's current account. A session it cannot place, one
+that started while a switch went unobserved, keeps the profile's label but its limits are not
+counted until it can be.
+
+All of these work, with or without a config file:
+
+- **One profile** (`~/.claude`, or `CLAUDE_CONFIG_DIR` set to anything): one usage line per account
+  its sessions run on.
+- **Several profiles on different accounts**: one line each; `move` can switch between them.
+- **Several profiles on one account**: one shared line listing every profile. `move` skips them:
+  switching would free no headroom.
+- **Sessions of one profile on different accounts** (after a `/login` in one of them): each counts
+  under its own account, and the usage section says "2 accounts in this profile". Handoff warns
+  when the new session would start on a different account from the one it replaces.
+
+Recommended, not required: keep one account per config folder, and switch account by starting
+Claude Code with another folder rather than with `/login`. Then every session in a profile is on
+the same account, and `/status` matches.
 
 <details>
 <summary>Server card JSON</summary>
@@ -137,16 +170,16 @@ CLAUDE SESSIONS (4 LIVE)
   Flaky e2e on CI                      idle         ctx 72%
     working on: web: ci/e2e-retries - Playwright retries
 USAGE
-  Work          5h 46% (resets 2h 14m)   7d 58% (resets 2d 23h)
+  me@work.example   WORK, ALT   5h 46% (resets 2h 14m)   7d 58% (resets 2d 23h)
 ```
 
 | Command | What it does |
 |---------|--------------|
 | `dekhrekh show <session>` | One session's folder, branch, recent prompts, replies and tool calls |
-| `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim |
+| `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim. A subagent claims with `--as <name>`: its claim is listed under its session and never replaces the session's. While a session has subagents running, a plain `claim` or `--clear` is refused (a subagent's shell can't be told apart from its session's); the session itself then adds `--session`. Unknown options are refused rather than ignored |
 | `dekhrekh ci --wait` / `ci --stats` | Wait for CI on this branch and print the failing step / queue and run times per job |
 | `dekhrekh handoff <session> [--force]` | The panel's handoff button; `--force` hands off with subagents running, keeping the old session open to relay their results |
-| `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group |
+| `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group. Profiles signed in to the session's own account are skipped: moving there frees no headroom |
 | `dekhrekh tell <session> "…"` | Type a message into another session's tab (from your own terminal) |
 | `dekhrekh restore` | Reopen the sessions that were open before a restart |
 
@@ -154,6 +187,8 @@ Add `--json` for scripts. To let your agents use it, add a few lines to `CLAUDE.
 
 ```md
 - Before starting work in a repo, run `dekhrekh claims`; record yours with `dekhrekh claim "<repo>: <branch> - <what>"`.
+  A subagent adds `--as <its-name>` (and uses the same with `--clear`). While a session has subagents
+  running, it claims for itself with `--session`.
 - After pushing, run `dekhrekh ci --wait` and report the result.
 - To see what another session is doing, run `dekhrekh show <name>`.
 ```

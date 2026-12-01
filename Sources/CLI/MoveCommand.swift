@@ -27,14 +27,15 @@ func runMove(args: [String]) -> Never {
         print("dekhrekh move types /exit into a terminal as the user, so it does not run from inside a Claude session. Ask the user to click \"Continue on ...\" in the panel or run it themselves.")
         exit(3)
     }
-    let usage = SessionReader.readUsage(statusline: statusline)
-    let result = Move.run(s, to: target, statusline: statusline, usage: usage, force: args.contains("--force")) {
+    let accounts = Accounts.map(sessions: sessions, statusline: statusline)
+    let usage = SessionReader.readUsage(statusline: statusline, accounts: accounts)
+    let result = Move.run(s, to: target, statusline: statusline, usage: usage, accounts: accounts, force: args.contains("--force")) {
         print("... " + $0); fflush(stdout)
     }
     switch result {
     case .success(let p):
-        print("done: \(s.name) continues on \(p.title)")
-        if !Move.seen(p, usage) { print("note: \(p.title) has not reported its limits yet; if it is already out, the new session will say so") }
+        print("done: \(s.name) continues on \(p.name) (\(accounts.label(of: p)))")
+        if !Move.seen(accounts.key(of: p), usage) { print("note: \(accounts.label(of: p)) has not reported its limits yet; if it is already out, the new session will say so") }
         exit(0)
     case .failure(let why):
         print("not done: \(why)")

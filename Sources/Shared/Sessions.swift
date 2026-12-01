@@ -32,6 +32,8 @@ struct Session: Identifiable {
     let isBackground: Bool
     let statusSince: Date
     let ctxRemaining: Double?
+    /// When this process started (and loaded its sign-in); nil for supervised background jobs.
+    var startedAt: Date? = nil
 }
 
 /// Why a session is waiting: the Notification hook's message (exact, instant) and the tool call
@@ -83,7 +85,7 @@ enum UsageWindow: String, CaseIterable {
 }
 
 struct AccountUsage {
-    let profile: Profile
+    let account: AccountGroup
     let fiveHour: RateWindow?
     let sevenDay: RateWindow?
     let observedAt: Date
@@ -126,28 +128,34 @@ enum SessionReader {
             let supervised = rows.compactMap { row -> Session? in
                 guard row["pid"] == nil, let sid = row["sessionId"] as? String, !known.contains(sid) else { return nil }
                 let cwd = row["cwd"] as? String ?? ""
+                let started = (row["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
                 return Session(
                     id: sid, pid: 0,
                     name: row["name"] as? String ?? (cwd as NSString).lastPathComponent,
                     peerName: nil, cwd: cwd, profile: profile,
                     status: AgentsList.status(row), isBackground: true,
-                    statusSince: Date(timeIntervalSince1970: ((row["startedAt"] as? NSNumber)?.doubleValue ?? 0) / 1000),
-                    ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage
+                    statusSince: started ?? Date(timeIntervalSince1970: 0),
+                    ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
+                    startedAt: started
                 )
             }
             return fromFiles + supervised
         }
+        let sorted = all.sorted { a, b in
+            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.name < b.name
+        }
+        return includeStale ? sorted : hidingStale(sorted, now: now)
+    }
+
+    /// Leaves out background sessions that are leftovers rather than work in progress.
+    static func hidingStale(_ sessions: [Session], now: Date = Date()) -> [Session] {
         // Closing a handed-off tab can leave the conversation running as a background fork with a
         // new session id; its continuation, "<name> (cont.)", is what identifies it as a leftover.
-        let continued = Set(all.filter { !$0.isBackground }.map(\.name))
-        return all
-        .filter { s in
-            includeStale || !(s.isBackground && (s.status == .idle || (s.pid == 0 && s.status == .waiting))
+        let continued = Set(sessions.filter { !$0.isBackground }.map(\.name))
+        return sessions.filter { s in
+            !(s.isBackground && (s.status == .idle || (s.pid == 0 && s.status == .waiting))
                 && (now.timeIntervalSince(s.statusSince) > Config.staleBackgroundSeconds
                     || continued.contains(s.name + " (cont.)")))
-        }
-        .sorted { a, b in
-            a.status.rank != b.status.rank ? a.status.rank < b.status.rank : a.name < b.name
         }
     }
 
@@ -173,31 +181,33 @@ enum SessionReader {
             status: SessionStatus(rawValue: obj["status"] as? String ?? "") ?? .unknown,
             isBackground: (obj["kind"] as? String) == "bg",
             statusSince: Date(timeIntervalSince1970: sinceMs / 1000),
-            ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage
+            ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
+            startedAt: (obj["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         )
     }
 
-    /// Latest rate-limit snapshot per profile, taken from the freshest statusline write.
-    static func readUsage(statusline: StatusFeeds) -> [AccountUsage] {
-        let latest = statusline.values.reduce(into: [Profile: StatusFeed]()) { acc, feed in
-            guard let p = Config.profile(named: feed.widgetProfile ?? ""), feed.rateLimits != nil else { return }
-            if (feed.widgetTs ?? 0) > (acc[p]?.widgetTs ?? -1) { acc[p] = feed }
+    /// Latest rate-limit snapshot per account, from the freshest status-line write of any session
+    /// on that account.
+    static func readUsage(statusline: StatusFeeds, accounts: AccountMap) -> [AccountUsage] {
+        let latest = statusline.values.reduce(into: [String: StatusFeed]()) { acc, feed in
+            guard let k = accounts.key(of: feed), feed.rateLimits != nil else { return }
+            if (feed.widgetTs ?? 0) > (acc[k]?.widgetTs ?? -1) { acc[k] = feed }
         }
         let costToday = statusline.values.reduce(into: [String: Double]()) { acc, feed in
-            guard let p = feed.widgetProfile, let ts = feed.widgetTs,
+            guard let k = accounts.key(of: feed), let ts = feed.widgetTs,
                   Calendar.current.isDateInToday(Date(timeIntervalSince1970: ts)),
                   let c = feed.cost?.totalCostUsd
             else { return }
-            acc[p, default: 0] += c
+            acc[k, default: 0] += c
         }
-        return Config.profiles.compactMap { p in
-            guard let feed = latest[p], let rl = feed.rateLimits else { return nil }
+        return accounts.groups.compactMap { g in
+            guard let feed = latest[g.key], let rl = feed.rateLimits else { return nil }
             return AccountUsage(
-                profile: p,
+                account: g,
                 fiveHour: rl.fiveHour?.rateWindow,
                 sevenDay: rl.sevenDay?.rateWindow,
                 observedAt: Date(timeIntervalSince1970: feed.widgetTs ?? 0),
-                costToday: costToday[p.name] ?? 0
+                costToday: costToday[g.key] ?? 0
             )
         }
     }

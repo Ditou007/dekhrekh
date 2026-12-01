@@ -29,31 +29,56 @@ enum Move {
         }
     }
 
-    /// How much of the tighter limit is used, if that window has not reset yet. No data counts as 0.
-    static func used(_ p: Profile, _ usage: [AccountUsage], now: Date = Date()) -> Double {
-        guard let u = usage.first(where: { $0.profile == p }) else { return 0 }
+    /// How much of the tighter limit is used on an account, if that window has not reset yet.
+    /// No data counts as 0.
+    static func used(_ key: String, _ usage: [AccountUsage], now: Date = Date()) -> Double {
+        guard let u = usage.first(where: { $0.account.key == key }) else { return 0 }
         return UsageWindow.allCases.compactMap { u[$0] }.filter { $0.resetsAt > now }.map(\.usedPercent).max() ?? 0
     }
 
     /// Whether this account's limits have been seen. An account that is already out never reports
     /// them (Claude Code only sends them with a successful reply), so unseen can mean full.
-    static func seen(_ p: Profile, _ usage: [AccountUsage]) -> Bool {
-        usage.contains { $0.profile == p }
+    static func seen(_ key: String, _ usage: [AccountUsage]) -> Bool {
+        usage.contains { $0.account.key == key }
     }
 
-    /// Profiles that can take this session, most headroom first.
-    static func targets(for s: Session, usage: [AccountUsage]) -> [Profile] {
-        Config.profiles
-            .filter { $0 != s.profile && $0.group == s.profile.group }
+    /// Profiles in the session's group that a new session would start on the session's own
+    /// account: moving there frees no headroom.
+    static func sameAccount(as s: Session, accounts: AccountMap, profiles: [Profile] = Config.profiles) -> [Profile] {
+        profiles.filter { $0 != s.profile && $0.group == s.profile.group && accounts.key(of: $0) == accounts.key(of: s) }
+    }
+
+    /// Profiles on another account that can take this session, most headroom first.
+    static func targets(for s: Session, usage: [AccountUsage], accounts: AccountMap,
+                        profiles: [Profile] = Config.profiles) -> [Profile] {
+        let same = sameAccount(as: s, accounts: accounts, profiles: profiles)
+        func rank(_ p: Profile) -> (Int, Double) {
+            let k = accounts.key(of: p)
             // Seen accounts with room first: an unseen one may be out.
-            .sorted { (seen($0, usage) ? 0 : 1, used($0, usage)) < (seen($1, usage) ? 0 : 1, used($1, usage)) }
+            return (seen(k, usage) ? 0 : 1, used(k, usage))
+        }
+        return profiles
+            .filter { $0 != s.profile && $0.group == s.profile.group && !same.contains($0) }
+            .sorted { rank($0) < rank($1) }
     }
 
     /// The profile the panel offers, when the session's own account is near a limit and another has room.
-    static func offer(for s: Session, usage: [AccountUsage]) -> Profile? {
-        guard !s.isBackground, used(s.profile, usage) >= offerAtUsed,
-              let t = targets(for: s, usage: usage).first, used(t, usage) < offerAtUsed else { return nil }
+    static func offer(for s: Session, usage: [AccountUsage], accounts: AccountMap) -> Profile? {
+        guard !s.isBackground, used(accounts.key(of: s), usage) >= offerAtUsed,
+              let t = targets(for: s, usage: usage, accounts: accounts).first,
+              used(accounts.key(of: t), usage) < offerAtUsed else { return nil }
         return t
+    }
+
+    /// Handoff opens the new session in the same profile, so it starts on the profile's account,
+    /// which need not be the one this session runs on. Nil when they are the same.
+    static func handoffNote(for s: Session, usage: [AccountUsage], accounts: AccountMap) -> String? {
+        let next = accounts.key(of: s.profile)
+        guard next != accounts.key(of: s) else { return nil }
+        let base = "the new session starts on \(accounts.label(of: s.profile)) (the profile's sign-in), not \(accounts.label(of: s))"
+        if !seen(next, usage) { return base + "; its limits have not been seen, and an account that is out never reports them" }
+        let u = used(next, usage)
+        return u >= offerAtUsed ? base + String(format: ", and that account is at %.0f%% of a limit", u) : base
     }
 
     static func command(for s: Session, to target: Profile, statusline: StatusFeeds) -> String {
@@ -65,10 +90,18 @@ enum Move {
     }
 
     /// Runs the move, blocking. `to` nil picks the target with the most headroom.
-    static func run(_ s: Session, to: Profile?, statusline: StatusFeeds, usage: [AccountUsage],
+    static func run(_ s: Session, to: Profile?, statusline: StatusFeeds, usage: [AccountUsage], accounts: AccountMap,
                     force: Bool, progress: (String) -> Void) -> Result<Profile, Refusal> {
-        let candidates = targets(for: s, usage: usage)
+        let candidates = targets(for: s, usage: usage, accounts: accounts)
+        let same = sameAccount(as: s, accounts: accounts)
+        let account = accounts.label(of: s)
+        if let to, same.contains(to) {
+            return .failure(.noTarget("a new session on \(to.name) would use \(account), the account \(s.name) is on; moving there frees no headroom"))
+        }
         guard let target = to ?? candidates.first else {
+            if !same.isEmpty {
+                return .failure(.noTarget("every other profile in the group \"\(s.profile.group)\" is signed in to \(account), the account \(s.name) is on; /login one of them to another account"))
+            }
             return .failure(.noTarget("no other profile shares the group \"\(s.profile.group)\" with \(s.profile.name); set \"group\" in the config"))
         }
         guard candidates.contains(target) else {
@@ -99,7 +132,7 @@ enum Move {
         }
         progress("\(s.name) exited")
         if let err = Handoff.openTab(cwd: s.cwd, command: cmd) { return .failure(.openFailed(err)) }
-        progress("resumed on \(target.title) in a new Ghostty tab")
+        progress("resumed on \(target.name) (\(accounts.label(of: target))) in a new Ghostty tab")
         return .success(target)
     }
 }

@@ -18,6 +18,10 @@ func runHandoff(args: [String]) -> Never {
         print("dekhrekh handoff types into a terminal as the user, so it does not run from inside a Claude session. Ask the user to click Hand off in the panel or run it themselves.")
         exit(3)
     }
+    let accounts = Accounts.map(sessions: sessions, statusline: statusline)
+    if let note = Move.handoffNote(for: s, usage: SessionReader.readUsage(statusline: statusline, accounts: accounts), accounts: accounts) {
+        print("note: \(note)")
+    }
     let result = Handoff.run(s, statusline: statusline, force: args.contains("--force")) { print("... " + $0); fflush(stdout) }
     switch result {
     case .success(let path):
