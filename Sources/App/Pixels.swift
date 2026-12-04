@@ -37,7 +37,9 @@ extension Color {
     }
 }
 
-/// Draws in whole pixels of `scale` points, so every shape stays on the grid and crisp.
+/// Draws in whole pixels of `scale` points, so every shape stays on the grid and crisp. Edges are
+/// not antialiased: on a 1x display a view can sit half a pixel off the grid, and smoothing would
+/// blur every pixel edge.
 struct Painter {
     var ctx: GraphicsContext
     let scale: CGFloat
@@ -46,7 +48,8 @@ struct Painter {
     func rect(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ color: Color) {
         guard w > 0, h > 0 else { return }
         ctx.fill(Path(CGRect(x: origin.x + CGFloat(x) * scale, y: origin.y + CGFloat(y) * scale,
-                             width: CGFloat(w) * scale, height: CGFloat(h) * scale)), with: .color(color))
+                             width: CGFloat(w) * scale, height: CGFloat(h) * scale)), with: .color(color),
+                 style: FillStyle(antialiased: false))
     }
 
     func dot(_ x: Int, _ y: Int, _ color: Color) { rect(x, y, 1, 1, color) }

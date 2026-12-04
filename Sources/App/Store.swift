@@ -44,6 +44,10 @@ final class Store: ObservableObject {
     /// What each session is doing (phase and task-list progress), from its transcript.
     @Published private(set) var stages: [String: SessionStage] = [:]
     @Published private(set) var subagentStages: [String: SessionStage] = [:]
+    /// Today's timeline for the office, newest last.
+    @Published private(set) var feed: [FeedEvent] = FeedLog.load()
+    /// When each running subagent was first seen, for how long it has been at work.
+    private(set) var subagentFirstSeen: [String: Date] = [:]
     @Published private(set) var restartCheck = RestartCheck(busy: [], subagents: [])
     @Published private(set) var macState = MacState.read()
     @Published private(set) var restorable: SessionSnapshot?
@@ -192,6 +196,7 @@ final class Store: ObservableObject {
         if !waiting.subtracting(knownWaiting).isEmpty { chime(.newWaiting) }
         knownWaiting = waiting
 
+        recordFeed(scan)
         sessions = fresh
         claims = scan.claims
         handedOff = scan.handedOff
@@ -227,6 +232,32 @@ final class Store: ObservableObject {
             scanned = true
             if showsOffice { markOfficeSeen() }
         }
+    }
+
+    /// Adds what changed since the last scan to the timeline. The first scan only sets the
+    /// starting point: everything already running at launch is not news.
+    private func recordFeed(_ scan: LocalScan) {
+        let now = Date()
+        let running = Set(scan.subagents.values.flatMap { $0.map(\.agentId) })
+        subagentFirstSeen = subagentFirstSeen.filter { running.contains($0.key) }
+        for id in running where subagentFirstSeen[id] == nil {
+            subagentFirstSeen[id] = scanned ? now : (scan.subagents.values.flatMap { $0 }.first { $0.agentId == id }?.lastActive ?? now)
+        }
+        guard scanned else { return }
+        let old = FeedDiff.Snapshot(sessions: sessions, stages: stages, questions: questions,
+                                    waitReasons: waitReasons, subagents: subagents)
+        let new = FeedDiff.Snapshot(sessions: scan.sessions, stages: scan.stages, questions: scan.questions,
+                                    waitReasons: scan.waitReasons, subagents: scan.subagents)
+        let events = FeedDiff.events(from: old, to: new, staff: Staff.employees(for: scan.sessions),
+                                     oldStaff: Staff.employees(for: sessions), now: now)
+        appendFeed(events)
+    }
+
+    func appendFeed(_ events: [FeedEvent]) {
+        guard !events.isEmpty else { return }
+        feed = FeedLog.trimmed(feed + events)
+        let snapshot = feed
+        DispatchQueue.global(qos: .utility).async { FeedLog.save(snapshot) }
     }
 
     /// The Notification hook writes into this folder; refresh at once instead of on the next poll.
@@ -405,6 +436,14 @@ final class Store: ObservableObject {
             let results = await client.fetchAll()
             let ids = Set(results.flatMap { $0.failures.filter { !$0.scheduled }.map(\.id) })
             if ciPrimed && !ids.subtracting(knownFailures).isEmpty { chime(.ciFailed) }
+            if ciPrimed {
+                let fresh = results.flatMap { r in r.failures.filter { !knownFailures.contains($0.id) }.map { (r.label, $0) } }
+                let fixed = knownFailures.subtracting(ids).count
+                appendFeed(fresh.map { repo, f in
+                    FeedEvent(at: Date(), who: "CI", lookSeed: nil, text: "\(repo): \(f.workflow) failed on \(f.branch)", kind: .fail)
+                } + (fixed > 0 ? [FeedEvent(at: Date(), who: "CI", lookSeed: nil,
+                                            text: "\(fixed) failure\(fixed == 1 ? "" : "s") cleared", kind: .pass)] : []))
+            }
             knownFailures = ids
             ciPrimed = true
             ci = results

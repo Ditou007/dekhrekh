@@ -56,7 +56,7 @@ private struct WallObject<Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Rectangle().fill(Office.night.opacity(0.88)))
+        .background(Rectangle().fill(Office.night.opacity(0.97)))
         .overlay(Rectangle().stroke(Office.metal, lineWidth: 3))
         .shadow(color: .black.opacity(0.35), radius: 0, x: 4, y: 4)
     }
@@ -139,7 +139,7 @@ private struct PRTray: View {
     var body: some View {
         let mine = store.prs.filter { $0.state.needsYou }
         let others = store.prs.filter { !$0.state.needsYou }
-        WallObject(title: "In tray", trailing: mine.isEmpty ? "empty" : "\(mine.count) for you",
+        WallObject(title: "In tray", trailing: !mine.isEmpty ? "\(mine.count) for you" : (others.isEmpty ? "empty" : "\(others.count) open"),
                    trailingColor: mine.isEmpty ? Office.paperDim : Office.needs) {
             HStack(alignment: .top, spacing: 12) {
                 Canvas { ctx, _ in

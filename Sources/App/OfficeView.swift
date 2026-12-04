@@ -197,7 +197,6 @@ private struct SinceNote: View {
             }
             .shadow(color: .black.opacity(0.35), radius: 0, x: 3, y: 3)
         )
-        .rotationEffect(.degrees(-0.6))
         .help("Clears when you click the office window.")
     }
 
@@ -239,7 +238,7 @@ private struct FloorView: View {
     let frame: Int
     let now: Date
 
-    /// The desks take at most this share of the floor; the desk log below gets the rest.
+    /// The desks take at most this share of the floor; the timeline and helpers below get the rest.
     static let deskShare: CGFloat = 0.66
 
     var body: some View {
@@ -258,9 +257,13 @@ private struct FloorView: View {
                     VStack(spacing: 0) {
                         desks(scale: fit.scale, compact: fit.compact, staff: staff)
                             .frame(height: min(fit.height, g.size.height * Self.deskShare))
-                        DeskLog(store: store, staff: staff, now: now)
-                            .padding(.horizontal, 22)
-                            .padding(.bottom, 18)
+                        HStack(spacing: 18) {
+                            TimelinePane(store: store)
+                            HelpersPane(store: store, staff: staff, now: now)
+                                .frame(width: 430)
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 18)
                     }
                 }
             }
@@ -272,8 +275,7 @@ private struct FloorView: View {
 
     /// The largest desks that fit every session in `size`, and the height they need; past the
     /// smallest size the desks scroll.
-    /// Full plates first; when even small desks do not fit, short plates (the desk log below has
-    /// the rest of the detail).
+    /// Full plates first; when even small desks do not fit, name-and-activity plates.
     static func fit(count: Int, in size: CGSize) -> (scale: CGFloat, height: CGFloat, compact: Bool) {
         var last: (CGFloat, CGFloat, Bool) = (3, size.height, true)
         for compact in [false, true] {
@@ -322,13 +324,13 @@ private struct FloorPlanks: View {
                 while x < w {
                     let len = 34 + Int(Look.hash("b\(row)-\(board)") % 30)
                     let tone = Look.hash("t\(row)-\(board)") % 3
-                    if tone == 1 { p.rect(x, y + 1, len, 4, Office.floorLight.opacity(0.45)) }
-                    if tone == 2 { p.rect(x, y + 1, len, 4, Office.floorSeam.opacity(0.35)) }
-                    p.rect(x, y + 1, 1, 4, Office.floorSeam.opacity(0.8))
+                    if tone == 1 { p.rect(x, y + 1, len, 4, Office.floorLight.opacity(0.22)) }
+                    if tone == 2 { p.rect(x, y + 1, len, 4, Office.floorSeam.opacity(0.18)) }
+                    p.rect(x, y + 1, 1, 4, Office.floorSeam.opacity(0.5))
                     x += len
                     board += 1
                 }
-                p.rect(0, y, w, 1, Office.floorSeam.opacity(0.7))
+                p.rect(0, y, w, 1, Office.floorSeam.opacity(0.45))
             }
             // A soft shade near the wall, so the floor reads as going back.
             ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: 40)),
@@ -363,8 +365,7 @@ private struct DeskCard: View {
         .contentShape(Rectangle())
         .onTapGesture { TerminalFocus.focus(session) }
         .onHover { hovering = $0 }
-        .scaleEffect(hovering ? 1.02 : 1)
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Color.white.opacity(0.05) : .clear).padding(-6))
         .help(tooltip(stage: stage, question: question, agents: agents))
     }
 
@@ -407,7 +408,7 @@ private struct DeskCard: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Office.night.opacity(0.82)))
+        .background(RoundedRectangle(cornerRadius: 4).fill(Office.night.opacity(0.97)))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(mood.needsYou ? Office.needs : .clear, lineWidth: 2))
     }
 
@@ -420,12 +421,11 @@ private struct DeskCard: View {
                 Text(q).font(Office.text(12)).foregroundColor(Office.needs).lineLimit(2)
             } else if let why = store.waitReasons[session.id] {
                 Text(why.summary).font(Office.text(12)).foregroundColor(Office.needs).lineLimit(2)
-            } else if agents.isEmpty, let claim = store.claims[session.id] {
-                Text(claim).font(Office.text(11.5)).foregroundColor(Office.paperFaint).lineLimit(1)
+            } else if !agents.isEmpty {
+                Text("\(agents.count) helper\(agents.count == 1 ? "" : "s"): " + agents.map { Staff.helperName($0.agentId) }.joined(separator: ", "))
+                    .font(Office.text(11.5)).foregroundColor(Office.work.opacity(0.85)).lineLimit(1)
             }
-            if !agents.isEmpty {
-                HelperList(agents: agents, stages: store.subagentStages)
-            }
+            PlateActions(store: store, session: session)
     }
 
     private func activity(stage: SessionStage?, mood: DeskMood) -> String {
@@ -467,45 +467,39 @@ private struct DeskCard: View {
             lines.append("Helper \(Staff.helperName(a.agentId))" + (a.model.map { " (\($0))" } ?? "") + ": \(a.description)")
         }
         if let c = store.claims[session.id] { lines.append("Working on: \(c)") }
+        if let p = stage?.lastPrompt { lines.append("You asked: \(oneLine(p, max: 200))") }
         lines.append(session.cwd)
         lines.append("Click to go to its terminal.")
         return lines.joined(separator: "\n")
     }
 }
 
-/// What each subagent is doing. The square is the helper's shirt colour, so a line can be matched
-/// to its little character at the desk.
-private struct HelperList: View {
-    let agents: [RunningSubagent]
-    let stages: [String: SessionStage]
-    static let shown = 4
+/// Hand off and Continue on, on the plate itself, only when they apply.
+private struct PlateActions: View {
+    @ObservedObject var store: Store
+    let session: Session
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(agents.prefix(Self.shown), id: \.agentId) { a in
-                let stage = stages[a.agentId]
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Rectangle().fill(Look(seed: a.agentId).shirt).frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 5) {
-                            Text(Staff.helperName(a.agentId)).font(Office.title(11.5)).foregroundColor(Office.paper)
-                            Text(a.description).font(Office.text(11.5)).foregroundColor(Office.paperDim).lineLimit(1)
-                            Spacer(minLength: 2)
-                            if let m = a.model {
-                                Text(m).font(Office.medium(10.5)).foregroundColor(Office.lamp.opacity(0.8)).lineLimit(1).fixedSize()
-                            }
-                        }
-                        Text(stage.map(\.summary).flatMap { $0.isEmpty ? nil : $0 } ?? "starting")
-                            .font(Office.text(11)).foregroundColor(Office.work).lineLimit(1)
-                    }
+        let idle = store.handoffStatus[session.id] == nil
+        let handoff = idle && !session.isBackground && (session.ctxRemaining ?? 100) <= Handoff.offerBelowRemaining
+            && !store.handedOff.contains(String(session.id.prefix(8)))
+        let target = idle ? store.moveTarget(session) : nil
+        if let note = store.handoffStatus[session.id] {
+            Text(note).font(Office.text(11.5)).foregroundColor(Office.work).lineLimit(2)
+        } else if handoff || target != nil {
+            HStack(spacing: 6) {
+                if handoff {
+                    let relay = !(store.subagents[session.id] ?? []).isEmpty
+                    Button(relay ? "Hand off, relay" : "Hand off") { store.handoff(session, relay: relay) }
+                        .help("Write a handoff and continue in a new session with the same folder, account, model and effort.")
                 }
-                .help(a.description + (stage.map { "\n" + $0.summary } ?? ""))
+                if let target {
+                    Button("Continue on \(store.accountLabel(target))") { store.move(session, to: target) }
+                        .help("Its account is near a limit: resume the same conversation on \(target.name).")
+                }
             }
-            if agents.count > Self.shown {
-                Text("and \(agents.count - Self.shown) more helpers").font(Office.text(11)).foregroundColor(Office.paperFaint)
-            }
+            .controlSize(.small)
         }
-        .padding(.top, 2)
     }
 }
 

@@ -7,6 +7,8 @@ enum Staff {
     struct Employee {
         let name: String
         let look: Look
+        /// What the look was drawn from, so other views can colour things to match.
+        let seed: String
         /// The project folder the employee works in.
         let project: String
     }
@@ -34,7 +36,8 @@ enum Staff {
                 // Two projects that hash to the same name would look like one person.
                 while taken.contains(index) && taken.count < names.count { index = (index + 1) % names.count }
                 taken.insert(index)
-                out[s.id] = Employee(name: names[index], look: Look(seed: "project:\(proj)#\(k)"), project: proj)
+                let seed = "project:\(proj)#\(k)"
+                out[s.id] = Employee(name: names[index], look: Look(seed: seed), seed: seed, project: proj)
             }
         }
         return out

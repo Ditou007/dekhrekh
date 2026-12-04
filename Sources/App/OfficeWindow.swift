@@ -6,8 +6,31 @@ import SwiftUI
 /// Esc leaves full screen: with the title bar hidden and no Dock icon there is otherwise no
 /// obvious way back to a window.
 final class OfficeNSWindow: NSWindow {
+    /// The top strip that acts as the title bar. The title bar is see-through and the office is
+    /// drawn under it, so its double-click never reaches AppKit on its own.
+    static let titleBarHeight: CGFloat = 30
+
     override func cancelOperation(_ sender: Any?) {
         if styleMask.contains(.fullScreen) { toggleFullScreen(nil) } else { super.cancelOperation(sender) }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.clickCount == 2, !styleMask.contains(.fullScreen),
+           event.locationInWindow.y >= frame.height - Self.titleBarHeight {
+            titleBarDoubleClick()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    /// Does what System Settings says a title-bar double-click does: fill the screen the window is
+    /// on (the default), minimise, or nothing.
+    private func titleBarDoubleClick() {
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": miniaturize(nil)
+        case "None": break
+        default: zoom(nil)
+        }
     }
 }
 
@@ -75,6 +98,11 @@ final class OfficeWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) { store.markOfficeSeen() }
+
+    /// Zoom fills the visible part of the screen the window is on, not just its content's size.
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        window.screen?.visibleFrame ?? newFrame
+    }
 
     /// The menu bar shown while the office is the front app.
     private static func mainMenu() -> NSMenu {

@@ -291,13 +291,16 @@ struct DeskScene: View {
         }
     }
 
+    /// Up to six helpers stand in front of the desk, back row first so the front row overlaps it.
+    /// More than that are listed in the helpers pane, not drawn.
     private func helpersRow(_ p: Painter) {
-        guard !helpers.isEmpty else { return }
-        for (i, id) in helpers.prefix(3).enumerated() {
+        let spots = [(29, 27), (35, 27), (41, 27), (26, 31), (32, 31), (38, 31)]
+        let shown = Array(helpers.prefix(spots.count).enumerated())
+        for (i, id) in shown.sorted(by: { spots[$0.offset].1 < spots[$1.offset].1 }) {
             let l = Look(seed: id)
-            let x = 30 + i * 6
+            let (x, y) = spots[i]
             let bob = (f + i) % 4 < 2 ? 0 : 1
-            let h = p.moved(x, 30 + bob)
+            let h = p.moved(x, y + bob)
             h.rect(1, 0, 3, 1, l.hair)
             h.rect(0, 1, 5, 3, l.skin)
             h.rect(0, 1, 5, 1, l.hair)
@@ -306,9 +309,6 @@ struct DeskScene: View {
             h.rect(0, 4, 5, 3, l.shirt)
             h.rect(1, 7, 1, 1, Office.metal)
             h.rect(3, 7, 1, 1, Office.metal)
-        }
-        if helpers.count > 3 {
-            PixelDigits.draw("+\(helpers.count - 3)", p, x: 33, y: 32, color: Office.paper)
         }
     }
 }
