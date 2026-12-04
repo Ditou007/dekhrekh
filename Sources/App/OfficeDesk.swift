@@ -44,7 +44,12 @@ struct DeskScene: View {
         .frame(width: CGFloat(Self.size.w) * scale, height: CGFloat(Self.size.h) * scale)
     }
 
-    private var f: Int { frame }
+    private var f: Int { max(frame, 0) }
+
+    /// The element at `i`, wrapping both ways, so no frame count or time can index out of range.
+    private func cycle(_ values: [Int], _ i: Int) -> Int {
+        values[((i % values.count) + values.count) % values.count]
+    }
 
     private func draw(_ p: Painter) {
         let dark = Color.black.opacity(0.22)
@@ -106,7 +111,7 @@ struct DeskScene: View {
         var dx = 0
         switch mood {
         case .reading: dx = (f / 6) % 2 == 0 ? -1 : 0
-        case .researching: dx = [-1, 0, 1, 0][(f / 4) % 4]
+        case .researching: dx = cycle([-1, 0, 1, 0], f / 4)
         case .testing, .planning, .shipping, .delegating, .committing: dx = 1
         case .thinking: dx = (f / 8) % 2 == 0 ? 0 : 1
         default: dx = 0
@@ -245,7 +250,7 @@ struct DeskScene: View {
         p.rect(36, 15, 1, 9, Office.metalLight)
         p.rect(42, 15, 1, 9, Office.metalLight)
         let lines = (f / 3) % 4 + 1
-        for i in 0..<lines { p.rect(35, 6 + i * 2, [7, 5, 8, 4][i], 1, Office.work.opacity(0.8)) }
+        for i in 0..<lines { p.rect(35, 6 + i * 2, cycle([7, 5, 8, 4], i), 1, Office.work.opacity(0.8)) }
         p.rect(43, 6, 2, 2, Office.needs)
     }
 
@@ -256,7 +261,10 @@ struct DeskScene: View {
         switch mood {
         case .waiting, .asking:
             // Pops up once when the wait starts, then holds still.
-            let pop = waitingFor < 1.2 ? [3, 1, 0, -1, 0][min(Int(waitingFor * 4), 4)] : 0
+            // The status time can be a moment ahead of the frame's clock, so the wait can read as
+            // negative; it then counts as just started.
+            let step = waitingFor.isFinite ? Int(max(waitingFor, 0) * 4) : 99
+            let pop = step < 5 ? cycle([3, 1, 0, -1, 0], step) : 0
             let color = Office.needs
             let b = p.moved(30, 0 + pop)
             b.rect(1, 0, 7, 9, color)

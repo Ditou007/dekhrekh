@@ -211,6 +211,7 @@ USAGE
 | `dekhrekh ci --wait` / `ci --stats` | Wait for CI on this branch and print the failing step / queue and run times per job |
 | `dekhrekh handoff <session> [--force]` | The panel's handoff button; `--force` hands off with subagents running, keeping the old session open to relay their results |
 | `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group. Profiles signed in to the session's own account are skipped: moving there frees no headroom |
+| `dekhrekh progress <0-100> ["…"]` | Record how far this session is through the user's last request. Sessions without a report get a number from their task list, or from their helpers finished out of started |
 | `dekhrekh tell <session> "…"` | Type a message into another session's tab (from your own terminal) |
 | `dekhrekh restore` | Reopen the sessions that were open before a restart |
 
@@ -223,6 +224,8 @@ Add `--json` for scripts. Each session's `stage` there has `phase`, `detail`, `t
   running, it claims for itself with `--session`.
 - After pushing, run `dekhrekh ci --wait` and report the result.
 - To see what another session is doing, run `dekhrekh show <name>`.
+- For any request with three or more steps, keep a task list (TodoWrite or TaskCreate), and at each
+  milestone run `dekhrekh progress <0-100> "<what is done or next>"`.
 ```
 
 ## Privacy

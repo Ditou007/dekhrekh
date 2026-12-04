@@ -44,6 +44,8 @@ final class Store: ObservableObject {
     /// What each session is doing (phase and task-list progress), from its transcript.
     @Published private(set) var stages: [String: SessionStage] = [:]
     @Published private(set) var subagentStages: [String: SessionStage] = [:]
+    /// How far each session is through your last request, from the best source available.
+    @Published private(set) var progress: [String: SessionProgress] = [:]
     /// Today's timeline for the office, newest last.
     @Published private(set) var feed: [FeedEvent] = FeedLog.load()
     /// When each running subagent was first seen, for how long it has been at work.
@@ -210,6 +212,7 @@ final class Store: ObservableObject {
         waitReasons = scan.waitReasons
         if stages != scan.stages { stages = scan.stages }
         if subagentStages != scan.subagentStages { subagentStages = scan.subagentStages }
+        if progress != scan.progress { progress = scan.progress }
         accounts = scan.accounts
         usage = scan.usage
         let crossed = Set(usage.flatMap { u in

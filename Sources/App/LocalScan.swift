@@ -26,6 +26,7 @@ struct LocalScan {
     let stages: [String: SessionStage]
     /// Each running subagent's own stage, by agent id.
     let subagentStages: [String: SessionStage]
+    let progress: [String: SessionProgress]
     let accounts: AccountMap
     let usage: [AccountUsage]
     let samples: [UsageHistory.Sample]
@@ -56,6 +57,9 @@ struct LocalScan {
             let a = Subagents.running(for: s, statusline: statusline)
             if !a.isEmpty { acc[s.id] = a }
         }
+        let stages = sessions.reduce(into: [String: SessionStage]()) { acc, s in
+            acc[s.id] = Stages.current(for: s, statusline: statusline, subagentsRunning: subagents[s.id] != nil)
+        }
         return LocalScan(
             sessions: sessions,
             claims: sessions.reduce(into: [:]) { acc, s in acc[s.id] = Claims.read(for: s.id)?.note },
@@ -68,13 +72,14 @@ struct LocalScan {
             waitReasons: sessions.filter { $0.status == .waiting }.reduce(into: [:]) { acc, s in
                 acc[s.id] = WaitReasons.reason(for: s, statusline: statusline)
             },
-            stages: sessions.reduce(into: [:]) { acc, s in
-                acc[s.id] = Stages.current(for: s, statusline: statusline, subagentsRunning: subagents[s.id] != nil)
-            },
+            stages: stages,
             subagentStages: sessions.reduce(into: [:]) { acc, s in
                 for a in subagents[s.id] ?? [] {
                     acc[a.agentId] = Stages.subagent(a, of: s, statusline: statusline)
                 }
+            },
+            progress: sessions.reduce(into: [:]) { acc, s in
+                acc[s.id] = Progress.current(for: s, stage: stages[s.id], statusline: statusline)
             },
             accounts: accounts,
             usage: usage,

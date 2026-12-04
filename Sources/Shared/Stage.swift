@@ -28,6 +28,8 @@ struct SessionStage: Equatable {
     let testsFailed: Bool?
     /// The last thing the user typed into this session, read in the same pass.
     var lastPrompt: String? = nil
+    /// When it was typed: progress counts from there, as each request is its own piece of work.
+    var lastPromptAt: Date? = nil
 
     var isEmpty: Bool { phase == nil && tasks == nil }
 
@@ -45,7 +47,7 @@ enum StageEvent {
     case toolResult(id: String, text: String, isError: Bool, extra: [String: Any]?)
     case text
     case permissionMode(String)
-    case prompt(String)
+    case prompt(String, Date?)
 }
 
 enum StageClassifier {
@@ -60,6 +62,7 @@ enum StageClassifier {
         var testsFailed: Bool?
         var results: [String: Bool] = [:]
         var lastPrompt: String?
+        var lastPromptAt: Date?
 
         for e in events {
             switch e {
@@ -76,8 +79,9 @@ enum StageClassifier {
                 lastWasText = true
             case let .permissionMode(mode):
                 planMode = mode == "plan"
-            case let .prompt(text):
+            case let .prompt(text, at):
                 lastPrompt = text
+                lastPromptAt = at
             }
         }
 
@@ -99,7 +103,7 @@ enum StageClassifier {
         guard picked != nil || tasks != nil || lastPrompt != nil else { return nil }
         return SessionStage(phase: picked?.phase, detail: picked?.detail, tasks: tasks,
                             testsFailed: picked?.phase == .testing ? testsFailed : nil,
-                            lastPrompt: lastPrompt.map { oneLine($0, max: 300) })
+                            lastPrompt: lastPrompt.map { oneLine($0, max: 300) }, lastPromptAt: lastPromptAt)
     }
 
     /// The phase one tool call belongs to, or nil for calls that say nothing about it (MCP tools,
@@ -314,6 +318,8 @@ enum Stages {
     /// A subagent's own log is all sidechain, so it is read with `sidechain: true`.
     static func events(_ lines: [String], sidechain: Bool = false) -> [StageEvent] {
         var out: [StageEvent] = []
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         for line in lines {
             // Cheap filter before parsing: most lines are neither of these.
             guard line.contains("\"assistant\"") || line.contains("\"user\"") || line.contains("permission-mode")
@@ -341,7 +347,7 @@ enum Stages {
                 let content = (obj["message"] as? [String: Any])?["content"]
                 if !sidechain, obj["isMeta"] as? Bool != true, let text = humanText(content),
                    TranscriptReader.isHumanPrompt(text) {
-                    out.append(.prompt(text))
+                    out.append(.prompt(text, stamp.date(from: obj["timestamp"] as? String ?? "")))
                     continue
                 }
                 let blocks = content as? [[String: Any]] ?? []

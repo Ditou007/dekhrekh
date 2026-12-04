@@ -33,6 +33,7 @@ snapshot         save the open sessions now (the panel also does it every minute
 claim "<note>"   record what this session is working on (repo, branch, files); --clear removes it.
                  From a subagent: --as <name>. While subagents run, the session itself: --session
 claims           every live session's folder, branch and claim
+progress <0-100> ["<note>"]  how far this session is through what the user last asked; --clear removes it
 
 setup [--dry-run]  connect Claude Code to Dekhrekh: adds the status-line feed and the Notification
                  hook to each profile's settings.json (a backup is written first)
@@ -65,6 +66,7 @@ case "restart-check": runRestartCheck(json: asJSON)
 case "snapshot": runSnapshot()
 case "claim": runClaim(args: Array(args))
 case "claims": runClaims(json: asJSON)
+case "progress": runProgress(args: Array(args.dropFirst()))
 case "show": runShow(query: args.dropFirst().filter { !$0.hasPrefix("-") }.joined(separator: " "), json: asJSON)
 default: break
 }
@@ -148,6 +150,7 @@ if asJSON {
                 "model": s.model.map { $0 as Any } ?? NSNull(),
                 "effort": s.effort.map { $0 as Any } ?? NSNull(),
                 "stage": stages[s.id].map { $0.json as Any } ?? NSNull(),
+                "progress": Progress.current(for: s, stage: stages[s.id], statusline: statusline).map { $0.json as Any } ?? NSNull(),
                 "subagents": Subagents.running(for: s, statusline: statusline).map { a -> [String: Any] in
                     ["agent_id": a.agentId, "description": a.description, "model": a.model.map { $0 as Any } ?? NSNull(),
                      "stage": Stages.subagent(a, of: s, statusline: statusline).map { $0.json as Any } ?? NSNull()]
@@ -227,6 +230,11 @@ func amber(_ s: String) -> String { paint(s, "33") }
 func green(_ s: String) -> String { paint(s, "32") }
 func cyan(_ s: String) -> String { paint(s, "36") }
 func dim(_ s: String) -> String { paint(s, "2") }
+/// A ten-cell bar for a percentage: "######----".
+func bar(_ percent: Int) -> String {
+    let filled = min(max(percent, 0), 100) / 10
+    return String(repeating: "#", count: filled) + String(repeating: "-", count: 10 - filled)
+}
 func header(_ s: String) { print(dim(s.uppercased())) }
 func pad(_ s: String, _ n: Int) -> String {
     s.count >= n ? String(s.prefix(n - 1)) + "…" : s.padding(toLength: n, withPad: " ", startingAt: 0)
@@ -287,6 +295,9 @@ if sections.contains("sessions") {
                     let stage = Stages.subagent(a, of: s, statusline: statusline).map { ": " + $0.summary } ?? ""
                     print("      \(cyan(oneLine(a.description + (a.model.map { " [\($0)]" } ?? "") + stage, max: 110)))")
                 }
+            }
+            if let pr = Progress.current(for: s, stage: stages[s.id], statusline: statusline) {
+                print("    \(cyan("progress: \(pr.percent)% " + bar(pr.percent))) \(dim("(" + pr.source.rawValue + (pr.note.map { ": " + oneLine($0, max: 70) } ?? "") + ")"))")
             }
             if let st = stages[s.id], !st.summary.isEmpty {
                 let line = "stage: " + oneLine(st.summary, max: 100) + (s.model.map { "  [\($0)\(s.effort.map { ", \($0)" } ?? "")]" } ?? "")

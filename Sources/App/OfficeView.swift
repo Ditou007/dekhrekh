@@ -414,8 +414,8 @@ private struct DeskCard: View {
 
     @ViewBuilder
     private func details(stage: SessionStage?, question: String?, agents: [RunningSubagent]) -> some View {
-            if let t = stage?.tasks, t.total > 0 {
-                TaskBar(tasks: t)
+            if let pr = store.progress[session.id] {
+                ProgressRow(progress: pr, tasks: stage?.tasks)
             }
             if let q = question {
                 Text(q).font(Office.text(12)).foregroundColor(Office.needs).lineLimit(2)
@@ -503,31 +503,38 @@ private struct PlateActions: View {
     }
 }
 
-/// Task-list progress as a row of cells, one per task, with the current one named.
-private struct TaskBar: View {
-    let tasks: TaskProgress
+/// How far through the request: a big number, a ten-cell bar, and where the number comes from.
+private struct ProgressRow: View {
+    let progress: SessionProgress
+    let tasks: TaskProgress?
 
     var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
-                ForEach(0..<min(tasks.total, 14), id: \.self) { i in
-                    Rectangle()
-                        .fill(i < scaled(tasks.done) ? Office.pass : Office.paperFaint.opacity(0.35))
-                        .frame(width: 7, height: 9)
+        let done = progress.percent >= 100
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .bottom, spacing: 2) {
+                    PixelNumber(text: "\(progress.percent)", color: done ? Office.pass : Office.paper, scale: 3)
+                    Text("%").font(Office.medium(11)).foregroundColor(Office.paperDim)
+                }
+                HStack(spacing: 2) {
+                    ForEach(0..<10, id: \.self) { i in
+                        Rectangle()
+                            .fill(i < progress.percent / 10 ? Office.pass : Office.paperFaint.opacity(0.35))
+                            .frame(width: 9, height: 9)
+                    }
                 }
             }
-            PixelNumber(text: "\(tasks.done)/\(tasks.total)", color: tasks.done == tasks.total ? Office.pass : Office.paper, scale: 2)
-            Text(tasks.done == tasks.total ? "all done" : (tasks.current ?? ""))
-                .font(Office.text(11.5))
-                .foregroundColor(Office.paperDim)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            Text(caption).font(Office.text(11)).foregroundColor(Office.paperFaint).lineLimit(1).truncationMode(.tail)
         }
+        .help("Progress through the last request. Reported by the session with `dekhrekh progress`, else counted from its task list, else from its helpers.")
     }
 
-    /// Long lists share 14 cells.
-    private func scaled(_ n: Int) -> Int {
-        tasks.total <= 14 ? n : Int((Double(n) / Double(tasks.total) * 14).rounded(.down))
+    private var caption: String {
+        switch progress.source {
+        case .reported: return "says: " + (progress.note ?? "\(progress.percent)%")
+        case .tasks: return (progress.note ?? "") + (tasks?.current.map { ", now: \($0)" } ?? "")
+        case .helpers: return progress.note ?? ""
+        }
     }
 }
 

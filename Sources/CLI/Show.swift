@@ -40,6 +40,7 @@ func runShow(query: String, json: Bool) -> Never {
             "context_remaining_pct": s.ctxRemaining ?? NSNull(),
             "transcript": ctx.transcriptPath ?? NSNull(),
             "stage": stage.map { $0.json as Any } ?? NSNull(),
+            "progress": Progress.current(for: s, stage: stage, statusline: statusline).map { $0.json as Any } ?? NSNull(),
             "model": s.model.map { $0 as Any } ?? NSNull(),
             "effort": s.effort.map { $0 as Any } ?? NSNull(),
             "recent_prompts": ctx.prompts.map { p -> [String: Any] in
@@ -67,6 +68,9 @@ func runShow(query: String, json: Bool) -> Never {
     }
     if let m = s.model { print("  model    \(m)\(s.effort.map { ", effort \($0)" } ?? "")") }
     if let st = stage, !st.summary.isEmpty { print("  stage    \(st.summary)") }
+    if let pr = Progress.current(for: s, stage: stage, statusline: statusline) {
+        print("  progress \(pr.percent)% (\(pr.source.rawValue)\(pr.note.map { ": \($0)" } ?? ""))")
+    }
     if let t = ctx.transcriptPath { print("  log      \(t)") }
 
     print("\nRecent prompts from the user\n\(rule)")
