@@ -4,6 +4,8 @@ struct RunningSubagent: Codable {
     let agentId: String
     let description: String
     let lastActive: Date
+    /// The model it runs on, from its meta file ("Opus 5.5"); nil when not recorded.
+    var model: String? = nil
 }
 
 /// Subagents a session started that have not finished. They run inside the session's own process,
@@ -38,7 +40,8 @@ enum Subagents {
             let log = dir.appendingPathComponent("\(id).jsonl")
             let modified = (try? fm.attributesOfItem(atPath: log.path)[.modificationDate] as? Date) ?? .distantPast
             guard now.timeIntervalSince(modified) < quietFor else { return nil }
-            return RunningSubagent(agentId: id, description: o["description"] as? String ?? id, lastActive: modified)
+            let model = (o["pickedEffortModel"] as? String ?? o["model"] as? String).map(ModelName.short)
+            return RunningSubagent(agentId: id, description: o["description"] as? String ?? id, lastActive: modified, model: model)
         }
         .sorted { $0.lastActive > $1.lastActive }
     }

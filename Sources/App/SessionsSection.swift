@@ -69,7 +69,7 @@ private struct SessionRow: View {
                 }
             }
         }
-        .help(session.cwd)
+        .help(session.cwd + (session.model.map { "\n\($0)" + (session.effort.map { ", effort \($0)" } ?? "") } ?? ""))
         handoff
         if store.handoffStatus[session.id] == nil, let target = store.moveTarget(session) {
             moveButton(to: target)

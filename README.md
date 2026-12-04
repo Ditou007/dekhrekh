@@ -52,15 +52,21 @@ you had open. Collapsed, it is a single bar:
 ### The office
 
 For a second screen there is the office: an ordinary window you can make full screen, with every
-session at a desk as a small pixel character that acts out its stage. Typing at a desk is editing; a
+session at a desk as a small pixel character that acts out its stage. Each project has its own
+employee, with a name and look that stay the same from day to day, and each subagent is a named
+helper; the plates show which model the session and each helper run on. Typing at a desk is editing; a
 monitor turned to you is a test run, green or red; a box is a commit, a rocket a push; small helpers
 are its subagents. A raised hand and "!" is a permission prompt, "?" a question, "z" a finished turn.
 The wall carries the rest: CI, pull requests that need you, usage limits, this Mac's memory and the
 server card. A note on the wall lists what changed while you were away (who finished, who is waiting,
-tasks done, new CI failures) and clears when you click the window. Click a desk to go to its terminal.
+tasks done, new CI failures) and clears when you click the window. Below the desks, the desk log has
+one row per session with what the panel shows and more: model and effort, account, stage, context,
+and the last thing you asked it, with the handoff and "Continue on" buttons. Click a desk or a row to
+go to its terminal.
 
-Open it from the menu bar item, the button in the panel header, or a shortcut (`"office"` in
-`shortcuts`). It draws only what the panel already read, and its animation stops when it is hidden
+Pick the mode from the menu bar item: Widget (the panel), Desktop (the office only) or both. The
+button in the panel header and the `"office"` shortcut bring the office up. While it is open,
+Dekhrekh shows in the Dock and Cmd-Tab; Esc or ctrl-cmd-F leaves full screen. It draws only what the panel already read, and its animation stops when it is hidden
 or covered, or when Reduce Motion is on.
 
 <img src="docs/office.png" alt="The office window: six sessions at desks, one waving with a permission prompt, one asking a question, a red test monitor, a rocket for a push; CI, usage, memory and server on the wall">

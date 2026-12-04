@@ -239,51 +239,72 @@ private struct FloorView: View {
     let frame: Int
     let now: Date
 
+    /// The desks take at most this share of the floor; the desk log below gets the rest.
+    static let deskShare: CGFloat = 0.66
+
     var body: some View {
         GeometryReader { g in
-            floor(scale: Self.scale(count: store.sessions.count, in: g.size))
+            let staff = Staff.employees(for: store.sessions)
+            let fit = Self.fit(count: store.sessions.count, in: CGSize(width: g.size.width, height: g.size.height * Self.deskShare))
+            ZStack(alignment: .top) {
+                FloorPlanks()
+                if store.sessions.isEmpty {
+                    VStack(spacing: 8) {
+                        Text("The office is empty").font(Office.title(20))
+                        Text("Sessions appear here as soon as Claude Code starts.").font(Office.text(13)).foregroundColor(Office.paperDim)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 0) {
+                        desks(scale: fit.scale, compact: fit.compact, staff: staff)
+                            .frame(height: min(fit.height, g.size.height * Self.deskShare))
+                        DeskLog(store: store, staff: staff, now: now)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 18)
+                    }
+                }
+            }
         }
     }
 
     /// Narrower than this and the name plate cuts session names short.
     static let minCell: CGFloat = 250
 
-    /// The largest desks that still fit every session on screen; past that the grid scrolls.
-    static func scale(count: Int, in size: CGSize) -> CGFloat {
-        for s in stride(from: 7, through: 3, by: -1) {
-            let scale = CGFloat(s)
-            let cellW = max(CGFloat(DeskScene.size.w) * scale + 6, minCell) + 18
-            let cellH = CGFloat(DeskScene.size.h) * scale + 110 + 26
-            let cols = max(Int((size.width - 52) / cellW), 1)
-            let rows = (max(count, 1) + cols - 1) / cols
-            if CGFloat(rows) * cellH + 56 <= size.height { return scale }
-        }
-        return 3
-    }
-
-    private func floor(scale: CGFloat) -> some View {
-        let cell = max(CGFloat(DeskScene.size.w) * scale + 6, Self.minCell)
-        return ZStack {
-            FloorPlanks()
-            if store.sessions.isEmpty {
-                VStack(spacing: 8) {
-                    Text("The office is empty").font(Office.title(20))
-                    Text("Sessions appear here as soon as Claude Code starts.").font(Office.text(13)).foregroundColor(Office.paperDim)
-                }
-            } else {
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: cell, maximum: cell + 60), spacing: 18, alignment: .top)],
-                              alignment: .center, spacing: 26) {
-                        ForEach(store.sessions) { s in
-                            DeskCard(store: store, session: s, frame: frame, now: now, scale: scale)
-                        }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 28)
-                }
-                .scrollIndicators(.never)
+    /// The largest desks that fit every session in `size`, and the height they need; past the
+    /// smallest size the desks scroll.
+    /// Full plates first; when even small desks do not fit, short plates (the desk log below has
+    /// the rest of the detail).
+    static func fit(count: Int, in size: CGSize) -> (scale: CGFloat, height: CGFloat, compact: Bool) {
+        var last: (CGFloat, CGFloat, Bool) = (3, size.height, true)
+        for compact in [false, true] {
+            for s in stride(from: 6, through: 3, by: -1) {
+                let scale = CGFloat(s)
+                let cellW = max(CGFloat(DeskScene.size.w) * scale + 6, minCell) + 18
+                let cellH = CGFloat(DeskScene.size.h) * scale + (compact ? 80 : 150) + 22
+                let cols = max(Int((size.width - 44) / cellW), 1)
+                let rows = (max(count, 1) + cols - 1) / cols
+                let h = CGFloat(rows) * cellH + 36
+                last = (scale, h, compact)
+                if h <= size.height { return last }
             }
         }
+        return last
+    }
+
+    private func desks(scale: CGFloat, compact: Bool, staff: [String: Staff.Employee]) -> some View {
+        let cell = max(CGFloat(DeskScene.size.w) * scale + 6, Self.minCell)
+        return ScrollView(.vertical) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: cell, maximum: cell + 60), spacing: 18, alignment: .top)],
+                      alignment: .center, spacing: 22) {
+                ForEach(store.sessions) { s in
+                    DeskCard(store: store, session: s, employee: staff[s.id], frame: frame, now: now, scale: scale, compact: compact)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 22)
+            .padding(.bottom, 14)
+        }
+        .scrollIndicators(.never)
     }
 }
 
@@ -320,9 +341,12 @@ private struct FloorPlanks: View {
 private struct DeskCard: View {
     @ObservedObject var store: Store
     let session: Session
+    let employee: Staff.Employee?
     let frame: Int
     let now: Date
     let scale: CGFloat
+    /// Name, model and activity only.
+    var compact = false
     @ViewState private var hovering = false
 
     var body: some View {
@@ -331,7 +355,7 @@ private struct DeskCard: View {
         let mood = DeskMood.of(session, stage: stage, asking: question != nil)
         let agents = store.subagents[session.id] ?? []
         VStack(spacing: 8) {
-            DeskScene(look: Look(seed: session.id), mood: mood, helpers: agents.map(\.agentId),
+            DeskScene(look: employee?.look ?? Look(seed: session.id), mood: mood, helpers: agents.map(\.agentId),
                       frame: frame + phaseOffset, waitingFor: now.timeIntervalSince(session.statusSince), scale: scale)
                 .opacity(session.isBackground ? 0.5 : 1)
             plate(stage: stage, mood: mood, question: question, agents: agents)
@@ -351,10 +375,21 @@ private struct DeskCard: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Rectangle().fill(statusColor(mood)).frame(width: 8, height: 8)
-                Text(session.name).font(Office.title(14.5)).lineLimit(1).truncationMode(.tail)
+                Text(employee?.name ?? session.name).font(Office.title(15)).lineLimit(1)
+                Spacer(minLength: 4)
+                if let m = session.model {
+                    Text(m + (session.effort.map { " · \($0)" } ?? ""))
+                        .font(Office.medium(11))
+                        .foregroundColor(Office.lamp.opacity(0.9))
+                        .lineLimit(1)
+                        .help("Model and effort of the main agent")
+                }
+            }
+            HStack(spacing: 6) {
+                Text(session.name).font(Office.medium(12)).foregroundColor(Office.paperDim).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 if let r = session.ctxRemaining {
-                    Text("\(Int((100 - r).rounded()))%")
+                    Text("ctx \(Int((100 - r).rounded()))%")
                         .font(Office.text(11))
                         .foregroundColor(r <= Config.ctxCriticalRemaining ? Office.fail : Office.paperFaint)
                         .help("Context used")
@@ -365,6 +400,19 @@ private struct DeskCard: View {
                 .foregroundColor(activityColor(mood))
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if !compact {
+                details(stage: stage, question: question, agents: agents)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 4).fill(Office.night.opacity(0.82)))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(mood.needsYou ? Office.needs : .clear, lineWidth: 2))
+    }
+
+    @ViewBuilder
+    private func details(stage: SessionStage?, question: String?, agents: [RunningSubagent]) -> some View {
             if let t = stage?.tasks, t.total > 0 {
                 TaskBar(tasks: t)
             }
@@ -378,12 +426,6 @@ private struct DeskCard: View {
             if !agents.isEmpty {
                 HelperList(agents: agents, stages: store.subagentStages)
             }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Office.night.opacity(0.82)))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(mood.needsYou ? Office.needs : .clear, lineWidth: 2))
     }
 
     private func activity(stage: SessionStage?, mood: DeskMood) -> String {
@@ -416,11 +458,14 @@ private struct DeskCard: View {
     }
 
     private func tooltip(stage: SessionStage?, question: String?, agents: [RunningSubagent]) -> String {
-        var lines = ["\(session.name) (\(session.profile.name), \(session.status.rawValue) for \(ago(session.statusSince, now: now)))"]
+        var lines = ["\(employee.map { "\($0.name), " } ?? "")\(session.name) (\(session.profile.name), \(session.status.rawValue) for \(ago(session.statusSince, now: now)))"]
+        if let m = session.model { lines.append("Model: \(m)" + (session.effort.map { ", effort \($0)" } ?? "")) }
         if let s = stage, !s.summary.isEmpty { lines.append("Stage: \(s.summary)") }
         if let q = question { lines.append("Asks: \(q)") }
         if let w = store.waitReasons[session.id] { lines.append("Waiting on: \(w.summary)") }
-        if !agents.isEmpty { lines.append("Subagents: " + agents.map(\.description).joined(separator: ", ")) }
+        for a in agents {
+            lines.append("Helper \(Staff.helperName(a.agentId))" + (a.model.map { " (\($0))" } ?? "") + ": \(a.description)")
+        }
         if let c = store.claims[session.id] { lines.append("Working on: \(c)") }
         lines.append(session.cwd)
         lines.append("Click to go to its terminal.")
@@ -442,7 +487,14 @@ private struct HelperList: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Rectangle().fill(Look(seed: a.agentId).shirt).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(a.description).font(Office.medium(11.5)).foregroundColor(Office.paper).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(Staff.helperName(a.agentId)).font(Office.title(11.5)).foregroundColor(Office.paper)
+                            Text(a.description).font(Office.text(11.5)).foregroundColor(Office.paperDim).lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let m = a.model {
+                                Text(m).font(Office.medium(10.5)).foregroundColor(Office.lamp.opacity(0.8)).lineLimit(1).fixedSize()
+                            }
+                        }
                         Text(stage.map(\.summary).flatMap { $0.isEmpty ? nil : $0 } ?? "starting")
                             .font(Office.text(11)).foregroundColor(Office.work).lineLimit(1)
                     }

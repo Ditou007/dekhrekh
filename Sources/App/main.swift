@@ -29,9 +29,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.scheduleStatusItemUpdate()
             }
             .store(in: &bag)
-        store.openOffice = { [weak self] in self?.office.show() }
+        store.openOffice = { [weak self] in
+            guard let self else { return }
+            if store.displayMode == .widget { store.displayMode = .both } else { office.show() }
+        }
+        store.onDisplayModeChange = { [weak self] in self?.applyDisplayMode() }
         store.start()
-        if store.officeOpen { office.show() }
+        applyDisplayMode()
     }
 
     private func buildPanel() {
@@ -135,7 +139,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let keys = Config.user.shortcuts
         menu.addItem(item("Jump to Session That Needs You" + (keys["jump"].map { "  " + HotKeys.display($0) } ?? ""), #selector(jumpToSession), ""))
         menu.addItem(item("Show / Hide Panel" + (keys["panel"].map { "  " + HotKeys.display($0) } ?? ""), #selector(togglePanel), "l"))
-        menu.addItem(item("Office Window" + (keys["office"].map { "  " + HotKeys.display($0) } ?? ""), #selector(toggleOffice), "o"))
+        let modeItem = NSMenuItem(title: "Mode", action: nil, keyEquivalent: "")
+        let modes = NSMenu()
+        for m in DisplayMode.allCases {
+            let i = item(m.title, #selector(pickMode(_:)), "")
+            i.representedObject = m.rawValue
+            modes.addItem(i)
+        }
+        modes.addItem(.separator())
+        modes.addItem(item("Show Office" + (keys["office"].map { "  " + HotKeys.display($0) } ?? ""), #selector(toggleOffice), "o"))
+        modeItem.submenu = modes
+        menu.addItem(modeItem)
         if !shortcutFailures.isEmpty {
             let warn = NSMenuItem(title: "Shortcut taken by another app: " + shortcutFailures.joined(separator: ", "), action: nil, keyEquivalent: "")
             warn.isEnabled = false
@@ -175,7 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu?.items.first { $0.action == #selector(toggleCompact) }?.state = store.compact ? .on : .off
         statusItem.menu?.items.first { $0.action == #selector(toggleSound) }?.state = store.soundOn ? .on : .off
         statusItem.menu?.items.first { $0.action == #selector(toggleCapture) }?.state = store.hideFromCapture ? .on : .off
-        statusItem.menu?.items.first { $0.action == #selector(toggleOffice) }?.state = store.officeOpen ? .on : .off
+        for i in statusItem.menu?.items.first(where: { $0.title == "Mode" })?.submenu?.items ?? [] where i.action == #selector(pickMode(_:)) {
+            i.state = (i.representedObject as? String) == store.displayMode.rawValue ? .on : .off
+        }
     }
 
     /// Calm: a template image, so it matches the other menu bar icons in light and dark.
@@ -196,7 +212,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.isVisible ? panel.orderOut(nil) : panel.orderFrontRegardless()
     }
 
-    @objc private func toggleOffice() { office.toggle() }
+    /// The shortcut and menu item: bring the office up (keeping the widget), or put it away.
+    @objc private func toggleOffice() {
+        if store.showsOffice && office.isOpen { store.displayMode = .widget } else { store.openOffice?() }
+    }
+
+    @objc private func pickMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let m = DisplayMode(rawValue: raw) else { return }
+        store.displayMode = m
+    }
+
+    private func applyDisplayMode() {
+        switch store.displayMode {
+        case .widget:
+            office.close()
+            if !panel.isVisible { panel.orderFrontRegardless() }
+        case .desktop:
+            panel.orderOut(nil)
+            office.show()
+        case .both:
+            if !panel.isVisible { panel.orderFrontRegardless() }
+            office.show()
+        }
+        updateStatusItem()
+    }
 
     @objc private func toggleCompact() { store.compact.toggle() }
     @objc private func toggleSound() { store.soundOn.toggle() }

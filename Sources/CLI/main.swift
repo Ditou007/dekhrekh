@@ -145,9 +145,11 @@ if asJSON {
                 "account_id": sessionAccounts.map { $0.key(of: s) as Any } ?? NSNull(),
                 "agent_claims": Claims.agents(of: s.id, running: Claims.claimHolders(of: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
                 "asks": Questions.pending(for: s, statusline: statusline).map { $0 as Any } ?? NSNull(),
+                "model": s.model.map { $0 as Any } ?? NSNull(),
+                "effort": s.effort.map { $0 as Any } ?? NSNull(),
                 "stage": stages[s.id].map { $0.json as Any } ?? NSNull(),
                 "subagents": Subagents.running(for: s, statusline: statusline).map { a -> [String: Any] in
-                    ["agent_id": a.agentId, "description": a.description,
+                    ["agent_id": a.agentId, "description": a.description, "model": a.model.map { $0 as Any } ?? NSNull(),
                      "stage": Stages.subagent(a, of: s, statusline: statusline).map { $0.json as Any } ?? NSNull()]
                 },
                 "waiting_on": s.status == .waiting
@@ -283,11 +285,11 @@ if sections.contains("sessions") {
                 print("    \(cyan("\(agents.count) subagent(s) running:"))")
                 for a in agents {
                     let stage = Stages.subagent(a, of: s, statusline: statusline).map { ": " + $0.summary } ?? ""
-                    print("      \(cyan(oneLine(a.description + stage, max: 100)))")
+                    print("      \(cyan(oneLine(a.description + (a.model.map { " [\($0)]" } ?? "") + stage, max: 110)))")
                 }
             }
             if let st = stages[s.id], !st.summary.isEmpty {
-                let line = "stage: " + oneLine(st.summary, max: 100)
+                let line = "stage: " + oneLine(st.summary, max: 100) + (s.model.map { "  [\($0)\(s.effort.map { ", \($0)" } ?? "")]" } ?? "")
                 // Idle or waiting, it is the last stage the session was in, not what it is doing now.
                 print("    \(s.status == .busy || s.status == .shell ? cyan(line) : dim(line))")
             }

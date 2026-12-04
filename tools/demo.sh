@@ -50,6 +50,14 @@ def call(name, inp, result=None, error=False):
                       "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": error}]}})
 def todos(items):
     call("TodoWrite", {"todos": [{"content": c, "activeForm": a, "status": s} for c, a, s in items]}, "ok")
+def ask(text):
+    lines.append({"type": "user", "isSidechain": False, "message": {"role": "user", "content": text}})
+ask({"publish": "Ship the retry fix to the client package once tests pass",
+     "tests-red": "Try BM25 tuning on the title field and report recall",
+     "helpers": "Draft the v2.4 release notes from merged PRs",
+     "question": "Find out why checkout.spec is flaky on CI",
+     "ship": "Finish the Astro 5 move and push it",
+     "edit": "Sketch a token-bucket limiter for the gateway"}.get(kind, "Carry on"))
 def say(text):
     lines.append({"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "text", "text": text}]}})
 if kind == "publish":
@@ -96,8 +104,11 @@ if kind == "helpers":
     sub = path[:-len(".jsonl")] + "/subagents"
     os.makedirs(sub, exist_ok=True)
     for i, d in enumerate(["Collect merged PRs since v2.3", "Draft migration notes"]):
-        json.dump({"description": d}, open(f"{sub}/agent-{i}.meta.json", "w"))
-        open(f"{sub}/agent-{i}.jsonl", "w").write("{}\n")
+        json.dump({"description": d, "pickedEffortModel": ["claude-sonnet-5-5", "claude-haiku-4-5"][i]}, open(f"{sub}/agent-{i}.meta.json", "w"))
+        step = [{"name": "Bash", "input": {"command": "gh pr list --state merged --limit 40"}},
+                {"name": "Write", "input": {"file_path": "/x/docs/migration-v2.4.md"}}][i]
+        open(f"{sub}/agent-{i}.jsonl", "w").write(json.dumps({"type": "assistant", "isSidechain": True,
+            "message": {"content": [dict(type="tool_use", id=f"s{i}", **step)]}}) + "\n")
 PY
 }
 i=0
@@ -117,6 +128,7 @@ EOF
   write_transcript "$TRANSCRIPTS/$sid.jsonl" "$story"
   cat > "$D/state/statusline/$sid.json" <<EOF
 {"session_id": "$sid", "transcript_path": "$TRANSCRIPTS/$sid.jsonl", "context_window": {"remaining_percentage": $ctx},
+ "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}, "effort": {"level": "$([ $((i % 2)) = 0 ] && echo high || echo xhigh)"},
  "rate_limits": {"five_hour": {"used_percentage": 46, "resets_at": $(( now + 2 * 3600 + 900 ))},
                  "seven_day": {"used_percentage": 58, "resets_at": $(( now + 3 * 86400 ))}},
  "widget_profile": "work", "widget_ts": $now}
@@ -164,4 +176,4 @@ fi
 echo "demo running from $D (Ctrl-C to stop)"
 # A launch argument overrides the saved setting for this run only.
 DEKHREKH_CONFIG="$D/config.json" build/Dekhrekh.app/Contents/MacOS/Dekhrekh \
-  -officeOpen "$([ "${DEMO_OFFICE:-1}" = 0 ] && echo NO || echo YES)"
+  -displayMode "$([ "${DEMO_OFFICE:-1}" = 0 ] && echo widget || echo both)"

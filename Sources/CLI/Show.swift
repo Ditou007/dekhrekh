@@ -40,6 +40,8 @@ func runShow(query: String, json: Bool) -> Never {
             "context_remaining_pct": s.ctxRemaining ?? NSNull(),
             "transcript": ctx.transcriptPath ?? NSNull(),
             "stage": stage.map { $0.json as Any } ?? NSNull(),
+            "model": s.model.map { $0 as Any } ?? NSNull(),
+            "effort": s.effort.map { $0 as Any } ?? NSNull(),
             "recent_prompts": ctx.prompts.map { p -> [String: Any] in
                 ["at": p.at.map { iso.string(from: $0) as Any } ?? NSNull(), "text": p.text]
             },
@@ -63,6 +65,7 @@ func runShow(query: String, json: Bool) -> Never {
             print("  message  not reachable with SendMessage: it runs on the \(s.profile.name) profile and this session on \(Config.callerProfile?.name ?? "another"). Ask the user to pass it on, or to run `dekhrekh tell \"\(peer)\" \"...\"` from their terminal.")
         }
     }
+    if let m = s.model { print("  model    \(m)\(s.effort.map { ", effort \($0)" } ?? "")") }
     if let st = stage, !st.summary.isEmpty { print("  stage    \(st.summary)") }
     if let t = ctx.transcriptPath { print("  log      \(t)") }
 

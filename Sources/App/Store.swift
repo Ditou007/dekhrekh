@@ -1,6 +1,18 @@
 import AppKit
 import Combine
 
+enum DisplayMode: String, CaseIterable {
+    case widget, desktop, both
+
+    var title: String {
+        switch self {
+        case .widget: return "Widget"
+        case .desktop: return "Desktop (office window)"
+        case .both: return "Widget and Desktop"
+        }
+    }
+}
+
 enum Attention: Int, Comparable {
     case calm, warn, alert
 
@@ -78,9 +90,15 @@ final class Store: ObservableObject {
     @Published var officeVisible = false
     /// The room as it was when you last looked at the office; "while you were away" is measured from it.
     @Published private(set) var officeSeen: OfficeBaseline?
-    @Published var officeOpen = UserDefaults.standard.bool(forKey: "officeOpen") {
-        didSet { UserDefaults.standard.set(officeOpen, forKey: "officeOpen") }
+    /// Which views are up: the floating widget, the office window (desktop), or both.
+    @Published var displayMode = DisplayMode(rawValue: UserDefaults.standard.string(forKey: "displayMode") ?? "") ?? .widget {
+        didSet {
+            UserDefaults.standard.set(displayMode.rawValue, forKey: "displayMode")
+            onDisplayModeChange?()
+        }
     }
+    var onDisplayModeChange: (() -> Void)?
+    var showsOffice: Bool { displayMode != .widget }
 
     /// Set by the app delegate, which owns the window.
     var openOffice: (() -> Void)?
@@ -156,7 +174,7 @@ final class Store: ObservableObject {
         let tick = poll ? self.tick : -1
         if poll { self.tick += 1 }
         let input = LocalScan.Input(
-            tick: tick, samples: usageSamples, topApps: memoryExpanded
+            tick: tick, samples: usageSamples, topApps: memoryExpanded || showsOffice
         )
         localRefresh = Task {
             let scan = await Task.detached(priority: .userInitiated) { LocalScan.run(input) }.value
@@ -204,10 +222,10 @@ final class Store: ObservableObject {
         if let m = scan.macState { macState = m }
         if let r = scan.restorable, restoreCurrent { restorable = r.value }
         if let d = scan.dockerVMBytes { dockerVMBytes = d.value }
-        if let apps = scan.topApps, memoryExpanded { topApps = apps }
+        if let apps = scan.topApps, memoryExpanded || showsOffice { topApps = apps }
         if !scanned {
             scanned = true
-            if officeOpen { markOfficeSeen() }
+            if showsOffice { markOfficeSeen() }
         }
     }
 

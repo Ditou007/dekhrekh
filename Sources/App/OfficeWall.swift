@@ -138,6 +138,7 @@ private struct PRTray: View {
 
     var body: some View {
         let mine = store.prs.filter { $0.state.needsYou }
+        let others = store.prs.filter { !$0.state.needsYou }
         WallObject(title: "In tray", trailing: mine.isEmpty ? "empty" : "\(mine.count) for you",
                    trailingColor: mine.isEmpty ? Office.paperDim : Office.needs) {
             HStack(alignment: .top, spacing: 12) {
@@ -154,13 +155,14 @@ private struct PRTray: View {
                 }
                 .frame(width: 48, height: 39)
                 VStack(alignment: .leading, spacing: 5) {
-                    if mine.isEmpty {
-                        Text("No pull request needs you.").font(Office.text(12)).foregroundColor(Office.paperDim)
+                    if mine.isEmpty && others.isEmpty {
+                        Text("No open pull requests.").font(Office.text(12)).foregroundColor(Office.paperDim)
                     }
-                    ForEach(mine.prefix(5)) { pr in
+                    ForEach(mine.prefix(5) + others.prefix(max(0, 6 - mine.count))) { pr in
                         Button { NSWorkspace.shared.open(pr.url) } label: {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(pr.title).font(Office.medium(12)).lineLimit(1)
+                                    .foregroundColor(pr.state.needsYou ? Office.paper : Office.paperDim)
                                 Text("\(pr.repo) #\(pr.number), \(pr.state.label)")
                                     .font(Office.text(11)).foregroundColor(pr.state == .failing ? Office.fail : Office.paperDim)
                             }
@@ -187,7 +189,14 @@ private struct UsageDials: View {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(store.usage, id: \.account.key) { u in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(u.account.label).font(Office.medium(12.5)).foregroundColor(Office.paperDim)
+                        HStack {
+                            Text(u.account.label).font(Office.medium(12.5)).foregroundColor(Office.paperDim).lineLimit(1)
+                            Spacer()
+                            if u.costToday > 0 {
+                                Text(String(format: "$%.2f today", u.costToday)).font(Office.text(11)).foregroundColor(Office.paperFaint)
+                                    .help("Running cost of sessions active today, at API prices: an estimate, not a bill")
+                            }
+                        }
                         HStack(spacing: 14) {
                             ForEach(UsageWindow.allCases, id: \.self) { w in
                                 dial(u, w)
@@ -299,7 +308,27 @@ private struct MacRack: View {
                     }
                     Text(store.dockerVMBytes.map { "Docker running, \(formatBytes($0))" } ?? "Docker not running")
                         .font(Office.text(11.5)).foregroundColor(Office.paperDim)
+                    Text("Up \(formatDuration(store.macState.uptime)), pressure \(store.macState.pressure.label)")
+                        .font(Office.text(11.5))
+                        .foregroundColor(store.macState.pressure == .normal ? Office.paperDim : Office.needs)
+                    if !store.macState.restartReasons.isEmpty {
+                        Text("A restart would help: " + store.macState.restartReasons.joined(separator: ", "))
+                            .font(Office.text(11.5)).foregroundColor(Office.needs)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+            }
+            if !store.topApps.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(store.topApps.prefix(5)) { app in
+                        HStack {
+                            Text(app.name).font(Office.text(11.5)).foregroundColor(Office.paperDim).lineLimit(1)
+                            Spacer()
+                            Text(formatBytes(app.bytes)).font(Office.text(11.5)).foregroundColor(Office.paper)
+                        }
+                    }
+                }
+                .padding(.top, 2)
             }
         }
     }
@@ -328,6 +357,17 @@ private struct ServerRack: View {
                             Meter(name: "temp", fraction: min(t / 100, 1),
                                   color: t >= card.tempBadC ? Office.fail : (t >= card.tempWarnC ? Office.needs : Office.pass),
                                   value: "\(Int(t))°C")
+                        }
+                        ForEach(h.guests.prefix(8)) { g in
+                            HStack(spacing: 6) {
+                                Rectangle().fill(g.running ? Office.pass : (card.parked.contains(g.name) ? Office.paperFaint : Office.fail))
+                                    .frame(width: 6, height: 6)
+                                Text(g.name).font(Office.text(11.5)).foregroundColor(Office.paperDim).lineLimit(1)
+                                Spacer()
+                                if g.running {
+                                    Text(String(format: "%.1f / %.0fG", g.memGB, g.maxMemGB)).font(Office.text(11)).foregroundColor(Office.paperFaint)
+                                }
+                            }
                         }
                         let up = h.guests.filter(\.running)
                         Text("\(up.count) of \(h.guests.count) guests up" + (h.guestsDown.isEmpty ? "" : ", down: " + h.guestsDown.joined(separator: ", ")))

@@ -26,6 +26,8 @@ struct SessionStage: Equatable {
     let tasks: TaskProgress?
     /// The last test or build command exited with an error; nil when none ran or it is unknown.
     let testsFailed: Bool?
+    /// The last thing the user typed into this session, read in the same pass.
+    var lastPrompt: String? = nil
 
     var isEmpty: Bool { phase == nil && tasks == nil }
 
@@ -43,6 +45,7 @@ enum StageEvent {
     case toolResult(id: String, text: String, isError: Bool, extra: [String: Any]?)
     case text
     case permissionMode(String)
+    case prompt(String)
 }
 
 enum StageClassifier {
@@ -56,6 +59,7 @@ enum StageClassifier {
         var lastTestId: String?
         var testsFailed: Bool?
         var results: [String: Bool] = [:]
+        var lastPrompt: String?
 
         for e in events {
             switch e {
@@ -72,6 +76,8 @@ enum StageClassifier {
                 lastWasText = true
             case let .permissionMode(mode):
                 planMode = mode == "plan"
+            case let .prompt(text):
+                lastPrompt = text
             }
         }
 
@@ -90,9 +96,10 @@ enum StageClassifier {
         if subagentsRunning, picked == nil || picked?.phase == .exploring || picked?.phase == .thinking {
             picked = (.delegating, picked?.phase == .delegating ? picked?.detail : nil)
         }
-        guard picked != nil || tasks != nil else { return nil }
+        guard picked != nil || tasks != nil || lastPrompt != nil else { return nil }
         return SessionStage(phase: picked?.phase, detail: picked?.detail, tasks: tasks,
-                            testsFailed: picked?.phase == .testing ? testsFailed : nil)
+                            testsFailed: picked?.phase == .testing ? testsFailed : nil,
+                            lastPrompt: lastPrompt.map { oneLine($0, max: 300) })
     }
 
     /// The phase one tool call belongs to, or nil for calls that say nothing about it (MCP tools,
@@ -309,7 +316,7 @@ enum Stages {
         var out: [StageEvent] = []
         for line in lines {
             // Cheap filter before parsing: most lines are neither of these.
-            guard line.contains("\"assistant\"") || line.contains("tool_result") || line.contains("permission-mode")
+            guard line.contains("\"assistant\"") || line.contains("\"user\"") || line.contains("permission-mode")
             else { continue }
             guard let data = line.data(using: .utf8),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -331,7 +338,13 @@ enum Stages {
                     }
                 }
             case "user":
-                let blocks = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+                let content = (obj["message"] as? [String: Any])?["content"]
+                if !sidechain, obj["isMeta"] as? Bool != true, let text = humanText(content),
+                   TranscriptReader.isHumanPrompt(text) {
+                    out.append(.prompt(text))
+                    continue
+                }
+                let blocks = content as? [[String: Any]] ?? []
                 for b in blocks where b["type"] as? String == "tool_result" {
                     guard let id = b["tool_use_id"] as? String else { continue }
                     let text: String
@@ -346,6 +359,16 @@ enum Stages {
         }
         return out
     }
+}
+
+/// What the user typed: a plain string, or text blocks with no tool result among them.
+private func humanText(_ content: Any?) -> String? {
+    if let s = content as? String { return s }
+    guard let blocks = content as? [[String: Any]],
+          !blocks.contains(where: { $0["type"] as? String == "tool_result" })
+    else { return nil }
+    let text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+    return text.isEmpty ? nil : text
 }
 
 extension SessionStage {

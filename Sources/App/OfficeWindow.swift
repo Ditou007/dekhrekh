@@ -38,8 +38,6 @@ final class OfficeWindowController: NSObject, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
-        // Written only on a change, so the demo's launch argument does not end up saved.
-        if !store.officeOpen { store.officeOpen = true }
         store.officeVisible = w.occlusionState.contains(.visible)
         store.markOfficeSeen()
     }
@@ -111,6 +109,7 @@ final class OfficeWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         store.officeVisible = false
-        store.officeOpen = false
+        // Closing the window by hand leaves the widget, so something stays on screen.
+        if store.displayMode != .widget { store.displayMode = .widget }
     }
 }
