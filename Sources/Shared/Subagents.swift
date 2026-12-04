@@ -13,9 +13,18 @@ enum Subagents {
     /// not counted as running.
     static let staleSeconds: TimeInterval = 30 * 60
 
+    /// Subagent logs sit next to the session's transcript, in `<session id>/subagents/`.
+    static func dir(for s: Session, statusline: StatusFeeds) -> URL? {
+        TranscriptReader.path(sessionId: s.id, statusline: statusline)?
+            .deletingPathExtension().appendingPathComponent("subagents")
+    }
+
+    static func log(_ agentId: String, of s: Session, statusline: StatusFeeds) -> URL? {
+        dir(for: s, statusline: statusline)?.appendingPathComponent("\(agentId).jsonl")
+    }
+
     static func running(for s: Session, statusline: StatusFeeds, quietFor: TimeInterval = staleSeconds) -> [RunningSubagent] {
-        guard let transcript = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return [] }
-        let dir = transcript.deletingPathExtension().appendingPathComponent("subagents")
+        guard let dir = dir(for: s, statusline: statusline) else { return [] }
         let fm = FileManager.default
         let metas = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.hasSuffix(".meta.json") }

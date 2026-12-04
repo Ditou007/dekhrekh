@@ -269,6 +269,23 @@ enum Stages {
     private static var cache: [String: (modified: Date, busy: Bool, agents: Bool, stage: SessionStage?)] = [:]
     private static let lock = NSLock()
 
+    /// A running subagent's own stage, from its log. It is always mid-turn while it runs.
+    static func subagent(_ a: RunningSubagent, of s: Session, statusline: StatusFeeds) -> SessionStage? {
+        guard let url = Subagents.log(a.agentId, of: s, statusline: statusline) else { return nil }
+        let key = "agent:" + a.agentId
+        let modified = a.lastActive
+        lock.lock()
+        let hit = cache[key]
+        lock.unlock()
+        if let hit, hit.modified == modified { return hit.stage }
+        let stage = StageClassifier.classify(events(TranscriptReader.tailLines(url), sidechain: true),
+                                             busy: true, subagentsRunning: false)
+        lock.lock()
+        cache[key] = (modified, true, false, stage)
+        lock.unlock()
+        return stage
+    }
+
     static func current(for s: Session, statusline: StatusFeeds, subagentsRunning: Bool? = nil) -> SessionStage? {
         guard let url = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return nil }
         let modified = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
@@ -287,7 +304,8 @@ enum Stages {
     }
 
     /// Main-thread events only: subagent (sidechain) calls belong to the helpers, not the session.
-    static func events(_ lines: [String]) -> [StageEvent] {
+    /// A subagent's own log is all sidechain, so it is read with `sidechain: true`.
+    static func events(_ lines: [String], sidechain: Bool = false) -> [StageEvent] {
         var out: [StageEvent] = []
         for line in lines {
             // Cheap filter before parsing: most lines are neither of these.
@@ -296,7 +314,7 @@ enum Stages {
             guard let data = line.data(using: .utf8),
                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let type = obj["type"] as? String,
-                  obj["isSidechain"] as? Bool != true
+                  (obj["isSidechain"] as? Bool == true) == sidechain
             else { continue }
             switch type {
             case "permission-mode":

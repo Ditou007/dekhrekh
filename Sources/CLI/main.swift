@@ -146,6 +146,10 @@ if asJSON {
                 "agent_claims": Claims.agents(of: s.id, running: Claims.claimHolders(of: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
                 "asks": Questions.pending(for: s, statusline: statusline).map { $0 as Any } ?? NSNull(),
                 "stage": stages[s.id].map { $0.json as Any } ?? NSNull(),
+                "subagents": Subagents.running(for: s, statusline: statusline).map { a -> [String: Any] in
+                    ["agent_id": a.agentId, "description": a.description,
+                     "stage": Stages.subagent(a, of: s, statusline: statusline).map { $0.json as Any } ?? NSNull()]
+                },
                 "waiting_on": s.status == .waiting
                     ? WaitReasons.reason(for: s, statusline: statusline).summary as Any : NSNull(),
             ]
@@ -276,7 +280,11 @@ if sections.contains("sessions") {
             }
             let agents = Subagents.running(for: s, statusline: statusline)
             if !agents.isEmpty {
-                print("    \(cyan("\(agents.count) subagent(s) running: " + agents.map(\.description).joined(separator: ", ")))")
+                print("    \(cyan("\(agents.count) subagent(s) running:"))")
+                for a in agents {
+                    let stage = Stages.subagent(a, of: s, statusline: statusline).map { ": " + $0.summary } ?? ""
+                    print("      \(cyan(oneLine(a.description + stage, max: 100)))")
+                }
             }
             if let st = stages[s.id], !st.summary.isEmpty {
                 let line = "stage: " + oneLine(st.summary, max: 100)

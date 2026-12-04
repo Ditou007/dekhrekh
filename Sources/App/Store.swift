@@ -31,6 +31,7 @@ final class Store: ObservableObject {
     @Published private(set) var subagents: [String: [RunningSubagent]] = [:]
     /// What each session is doing (phase and task-list progress), from its transcript.
     @Published private(set) var stages: [String: SessionStage] = [:]
+    @Published private(set) var subagentStages: [String: SessionStage] = [:]
     @Published private(set) var restartCheck = RestartCheck(busy: [], subagents: [])
     @Published private(set) var macState = MacState.read()
     @Published private(set) var restorable: SessionSnapshot?
@@ -83,6 +84,8 @@ final class Store: ObservableObject {
 
     /// Set by the app delegate, which owns the window.
     var openOffice: (() -> Void)?
+    var toggleOfficeFullScreen: (() -> Void)?
+    @Published var officeFullScreen = false
 
     /// Before the first scan the room is empty, and a baseline taken then would report every
     /// session as new; the first scan takes it instead.
@@ -183,6 +186,7 @@ final class Store: ObservableObject {
         knownAsking = asking
         waitReasons = scan.waitReasons
         if stages != scan.stages { stages = scan.stages }
+        if subagentStages != scan.subagentStages { subagentStages = scan.subagentStages }
         accounts = scan.accounts
         usage = scan.usage
         let crossed = Set(usage.flatMap { u in

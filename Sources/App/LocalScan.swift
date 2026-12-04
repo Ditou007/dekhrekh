@@ -24,6 +24,8 @@ struct LocalScan {
     let questions: [String: String]
     let waitReasons: [String: WaitReason]
     let stages: [String: SessionStage]
+    /// Each running subagent's own stage, by agent id.
+    let subagentStages: [String: SessionStage]
     let accounts: AccountMap
     let usage: [AccountUsage]
     let samples: [UsageHistory.Sample]
@@ -68,6 +70,11 @@ struct LocalScan {
             },
             stages: sessions.reduce(into: [:]) { acc, s in
                 acc[s.id] = Stages.current(for: s, statusline: statusline, subagentsRunning: subagents[s.id] != nil)
+            },
+            subagentStages: sessions.reduce(into: [:]) { acc, s in
+                for a in subagents[s.id] ?? [] {
+                    acc[a.agentId] = Stages.subagent(a, of: s, statusline: statusline)
+                }
             },
             accounts: accounts,
             usage: usage,

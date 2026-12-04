@@ -69,11 +69,34 @@ private struct WallBand: View {
                 WindowView(now: now, frame: frame).frame(width: 112, height: 92)
                 SinceNote(store: store, now: now)
                 Spacer(minLength: 0)
-                ClockView(now: now)
+                VStack(alignment: .trailing, spacing: 8) {
+                    FullScreenButton(store: store)
+                    ClockView(now: now)
+                }
             }
             .padding(.horizontal, 22)
             .padding(.bottom, 22)
         }
+    }
+}
+
+private struct FullScreenButton: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+            Button { store.toggleOfficeFullScreen?() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: store.officeFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    Text(store.officeFullScreen ? "Leave full screen  esc" : "Full screen")
+                }
+                .font(Office.text(11.5))
+                .foregroundColor(Office.paperDim)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Rectangle().fill(Office.night.opacity(0.6)))
+            }
+            .buttonStyle(.plain)
+            .help("Full screen on this display. Esc or ctrl-cmd-F leaves it.")
     }
 }
 
@@ -349,11 +372,11 @@ private struct DeskCard: View {
                 Text(q).font(Office.text(12)).foregroundColor(Office.needs).lineLimit(2)
             } else if let why = store.waitReasons[session.id] {
                 Text(why.summary).font(Office.text(12)).foregroundColor(Office.needs).lineLimit(2)
-            } else if !agents.isEmpty {
-                Text("\(agents.count) helper\(agents.count == 1 ? "" : "s"): \(agents.map(\.description).joined(separator: ", "))")
-                    .font(Office.text(11.5)).foregroundColor(Office.work.opacity(0.85)).lineLimit(1)
-            } else if let claim = store.claims[session.id] {
+            } else if agents.isEmpty, let claim = store.claims[session.id] {
                 Text(claim).font(Office.text(11.5)).foregroundColor(Office.paperFaint).lineLimit(1)
+            }
+            if !agents.isEmpty {
+                HelperList(agents: agents, stages: store.subagentStages)
             }
         }
         .padding(.horizontal, 11)
@@ -402,6 +425,35 @@ private struct DeskCard: View {
         lines.append(session.cwd)
         lines.append("Click to go to its terminal.")
         return lines.joined(separator: "\n")
+    }
+}
+
+/// What each subagent is doing. The square is the helper's shirt colour, so a line can be matched
+/// to its little character at the desk.
+private struct HelperList: View {
+    let agents: [RunningSubagent]
+    let stages: [String: SessionStage]
+    static let shown = 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(agents.prefix(Self.shown), id: \.agentId) { a in
+                let stage = stages[a.agentId]
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Rectangle().fill(Look(seed: a.agentId).shirt).frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(a.description).font(Office.medium(11.5)).foregroundColor(Office.paper).lineLimit(1)
+                        Text(stage.map(\.summary).flatMap { $0.isEmpty ? nil : $0 } ?? "starting")
+                            .font(Office.text(11)).foregroundColor(Office.work).lineLimit(1)
+                    }
+                }
+                .help(a.description + (stage.map { "\n" + $0.summary } ?? ""))
+            }
+            if agents.count > Self.shown {
+                Text("and \(agents.count - Self.shown) more helpers").font(Office.text(11)).foregroundColor(Office.paperFaint)
+            }
+        }
+        .padding(.top, 2)
     }
 }
 
