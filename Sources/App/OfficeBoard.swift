@@ -48,9 +48,13 @@ enum BoardFile {
 
 extension Store {
     /// A session can take a new prompt only between turns, and not while it is asking you something.
+    /// `shell` is between turns too: the turn ended with background work (helpers, shells) still
+    /// running, and the prompt is free.
     func canTakeWork(_ s: Session) -> Bool {
-        !s.isBackground && s.status == .idle && questions[s.id] == nil
+        !s.isBackground && Self.betweenTurns(s) && questions[s.id] == nil
     }
+
+    static func betweenTurns(_ s: Session) -> Bool { s.status == .idle || s.status == .shell }
 
     func addCard(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,9 +177,9 @@ extension Store {
                 changed[i].note = "sending"
                 toSend.append((changed[i].id, s))
             case .assigned:
-                if s.status == .busy || s.status == .shell { changed[i].sawBusy = true }
+                if s.status == .busy { changed[i].sawBusy = true }
                 let reportedDone = progress[sid].map { $0.source == .reported && $0.percent >= 100 } ?? false
-                if (changed[i].sawBusy && s.status == .idle && questions[sid] == nil) || reportedDone {
+                if (changed[i].sawBusy && Self.betweenTurns(s) && questions[sid] == nil) || reportedDone {
                     changed[i].status = .done
                     changed[i].doneAt = Date()
                 } else if questions[sid] != nil {
