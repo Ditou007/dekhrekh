@@ -34,6 +34,14 @@ private struct SessionRow: View {
                     detail(Text("\(agents.count) subagent\(agents.count == 1 ? "" : "s") running: \(agents.map(\.description).joined(separator: ", "))"),
                            color: Palette.busy)
                 }
+                if let stage = store.stages[session.id], !stage.summary.isEmpty {
+                    Text(stage.summary)
+                        .font(Fonts.small)
+                        .foregroundColor(session.status == .busy ? Palette.busy.opacity(0.8) : Palette.dim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 14)
+                }
                 if let claim = store.claims[session.id] {
                     Text(claim)
                         .font(Fonts.small)

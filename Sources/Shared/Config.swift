@@ -51,7 +51,8 @@ struct UserConfig {
     var server: ServerCard?
     var stateDir: URL
     var ghPath: String
-    /// Global shortcuts: "jump" (to the session that needs you) and "panel" (show / hide).
+    /// Global shortcuts: "jump" (to the session that needs you), "panel" (show / hide) and
+    /// "office" (the office window; off unless set).
     var shortcuts: [String: String]
     var loadError: String?
 

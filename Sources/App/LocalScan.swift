@@ -23,6 +23,7 @@ struct LocalScan {
     let subagents: [String: [RunningSubagent]]
     let questions: [String: String]
     let waitReasons: [String: WaitReason]
+    let stages: [String: SessionStage]
     let accounts: AccountMap
     let usage: [AccountUsage]
     let samples: [UsageHistory.Sample]
@@ -49,20 +50,24 @@ struct LocalScan {
             restorable = Reading(value: SessionSnapshots.pendingRestore(live: sessions))
         }
 
+        let subagents = sessions.reduce(into: [String: [RunningSubagent]]()) { acc, s in
+            let a = Subagents.running(for: s, statusline: statusline)
+            if !a.isEmpty { acc[s.id] = a }
+        }
         return LocalScan(
             sessions: sessions,
             claims: sessions.reduce(into: [:]) { acc, s in acc[s.id] = Claims.read(for: s.id)?.note },
             handedOff: Handoff.handedOff(),
             relayed: Handoff.relayed(),
-            subagents: sessions.reduce(into: [:]) { acc, s in
-                let a = Subagents.running(for: s, statusline: statusline)
-                if !a.isEmpty { acc[s.id] = a }
-            },
+            subagents: subagents,
             questions: sessions.reduce(into: [:]) { acc, s in
                 acc[s.id] = Questions.pending(for: s, statusline: statusline)
             },
             waitReasons: sessions.filter { $0.status == .waiting }.reduce(into: [:]) { acc, s in
                 acc[s.id] = WaitReasons.reason(for: s, statusline: statusline)
+            },
+            stages: sessions.reduce(into: [:]) { acc, s in
+                acc[s.id] = Stages.current(for: s, statusline: statusline, subagentsRunning: subagents[s.id] != nil)
             },
             accounts: accounts,
             usage: usage,

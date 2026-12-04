@@ -95,6 +95,9 @@ let sessions = sections.contains("sessions") ? SessionReader.readSessions(status
 let lastPrompts = sessions.reduce(into: [String: String]()) { acc, s in
     acc[s.id] = TranscriptReader.context(for: s, statusline: statusline, prompts: 1, replies: 0, actions: 0).lastPrompt
 }
+let stages = sessions.reduce(into: [String: SessionStage]()) { acc, s in
+    acc[s.id] = Stages.current(for: s, statusline: statusline)
+}
 let accountMap = sections.contains("usage")
     ? Accounts.map(sessions: SessionReader.readSessions(statusline: statusline, includeStale: true), statusline: statusline)
     : nil
@@ -142,6 +145,7 @@ if asJSON {
                 "account_id": sessionAccounts.map { $0.key(of: s) as Any } ?? NSNull(),
                 "agent_claims": Claims.agents(of: s.id, running: Claims.claimHolders(of: s, statusline: statusline)).map { ["agent": $0.agent ?? "", "claim": $0.note] },
                 "asks": Questions.pending(for: s, statusline: statusline).map { $0 as Any } ?? NSNull(),
+                "stage": stages[s.id].map { $0.json as Any } ?? NSNull(),
                 "waiting_on": s.status == .waiting
                     ? WaitReasons.reason(for: s, statusline: statusline).summary as Any : NSNull(),
             ]
@@ -273,6 +277,11 @@ if sections.contains("sessions") {
             let agents = Subagents.running(for: s, statusline: statusline)
             if !agents.isEmpty {
                 print("    \(cyan("\(agents.count) subagent(s) running: " + agents.map(\.description).joined(separator: ", ")))")
+            }
+            if let st = stages[s.id], !st.summary.isEmpty {
+                let line = "stage: " + oneLine(st.summary, max: 100)
+                // Idle or waiting, it is the last stage the session was in, not what it is doing now.
+                print("    \(s.status == .busy || s.status == .shell ? cyan(line) : dim(line))")
             }
             if let c = Claims.read(for: s.id) {
                 print("    \(cyan("working on: " + oneLine(c.note, max: 90)))")

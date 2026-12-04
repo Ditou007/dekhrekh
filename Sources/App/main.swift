@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hosting: ClickThroughHostingView<PanelView>!
     private var statusItem: NSStatusItem!
     private var bag: Set<AnyCancellable> = []
+    private lazy var office = OfficeWindowController(store: store)
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildPanel()
@@ -28,7 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.scheduleStatusItemUpdate()
             }
             .store(in: &bag)
+        store.openOffice = { [weak self] in self?.office.show() }
         store.start()
+        if store.officeOpen { office.show() }
     }
 
     private func buildPanel() {
@@ -115,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let p = s["panel"], !HotKeys.shared.register(p, { [weak self] in self?.togglePanel() }) {
             shortcutFailures.append("panel (\(p))")
         }
+        if let o = s["office"], !HotKeys.shared.register(o, { [weak self] in self?.toggleOffice() }) {
+            shortcutFailures.append("office (\(o))")
+        }
     }
 
     @objc private func jumpToSession() {
@@ -129,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let keys = Config.user.shortcuts
         menu.addItem(item("Jump to Session That Needs You" + (keys["jump"].map { "  " + HotKeys.display($0) } ?? ""), #selector(jumpToSession), ""))
         menu.addItem(item("Show / Hide Panel" + (keys["panel"].map { "  " + HotKeys.display($0) } ?? ""), #selector(togglePanel), "l"))
+        menu.addItem(item("Office Window" + (keys["office"].map { "  " + HotKeys.display($0) } ?? ""), #selector(toggleOffice), "o"))
         if !shortcutFailures.isEmpty {
             let warn = NSMenuItem(title: "Shortcut taken by another app: " + shortcutFailures.joined(separator: ", "), action: nil, keyEquivalent: "")
             warn.isEnabled = false
@@ -168,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu?.items.first { $0.action == #selector(toggleCompact) }?.state = store.compact ? .on : .off
         statusItem.menu?.items.first { $0.action == #selector(toggleSound) }?.state = store.soundOn ? .on : .off
         statusItem.menu?.items.first { $0.action == #selector(toggleCapture) }?.state = store.hideFromCapture ? .on : .off
+        statusItem.menu?.items.first { $0.action == #selector(toggleOffice) }?.state = store.officeOpen ? .on : .off
     }
 
     /// Calm: a template image, so it matches the other menu bar icons in light and dark.
@@ -188,6 +196,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.isVisible ? panel.orderOut(nil) : panel.orderFrontRegardless()
     }
 
+    @objc private func toggleOffice() { office.toggle() }
+
     @objc private func toggleCompact() { store.compact.toggle() }
     @objc private func toggleSound() { store.soundOn.toggle() }
 
@@ -198,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyCaptureSetting() {
         panel.sharingType = store.hideFromCapture ? .none : .readOnly
+        office.applyCaptureSetting()
     }
 
     @objc private func refreshNow() {

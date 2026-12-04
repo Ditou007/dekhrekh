@@ -105,6 +105,15 @@ private struct PanelHeader: View {
                     HeaderPills(store: store, short: true)
                 }
             }
+            Button { store.openOffice?() } label: {
+                Image(systemName: "rectangle.inset.filled.and.person.filled")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Palette.faint)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open the office: every session at its desk, with CI, limits and machines, for a second screen")
             Button { store.compact.toggle() } label: {
                 Image(systemName: store.compact ? "chevron.down" : "chevron.up")
                     .font(.system(size: 9, weight: .bold))

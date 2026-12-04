@@ -29,6 +29,8 @@ final class Store: ObservableObject {
     private var crossedLimits: Set<String>?
     private static let limitChimeAt: [Double] = [75, 90]
     @Published private(set) var subagents: [String: [RunningSubagent]] = [:]
+    /// What each session is doing (phase and task-list progress), from its transcript.
+    @Published private(set) var stages: [String: SessionStage] = [:]
     @Published private(set) var restartCheck = RestartCheck(busy: [], subagents: [])
     @Published private(set) var macState = MacState.read()
     @Published private(set) var restorable: SessionSnapshot?
@@ -71,6 +73,28 @@ final class Store: ObservableObject {
         || UserDefaults.standard.bool(forKey: "hideFromCapture") {
         didSet { UserDefaults.standard.set(hideFromCapture, forKey: "hideFromCapture") }
     }
+    /// The office window is on screen and not covered, so its animation should run.
+    @Published var officeVisible = false
+    /// The room as it was when you last looked at the office; "while you were away" is measured from it.
+    @Published private(set) var officeSeen: OfficeBaseline?
+    @Published var officeOpen = UserDefaults.standard.bool(forKey: "officeOpen") {
+        didSet { UserDefaults.standard.set(officeOpen, forKey: "officeOpen") }
+    }
+
+    /// Set by the app delegate, which owns the window.
+    var openOffice: (() -> Void)?
+
+    /// Before the first scan the room is empty, and a baseline taken then would report every
+    /// session as new; the first scan takes it instead.
+    private var scanned = false
+
+    private(set) var prsLoaded = false
+
+    func markOfficeSeen() {
+        guard scanned else { return }
+        officeSeen = officeSnapshot
+    }
+
     @Published var soundOn: Bool {
         didSet { UserDefaults.standard.set(soundOn, forKey: "soundOn") }
     }
@@ -158,6 +182,7 @@ final class Store: ObservableObject {
         if !asking.subtracting(knownAsking).isEmpty { chime(.newWaiting) }
         knownAsking = asking
         waitReasons = scan.waitReasons
+        if stages != scan.stages { stages = scan.stages }
         accounts = scan.accounts
         usage = scan.usage
         let crossed = Set(usage.flatMap { u in
@@ -176,6 +201,10 @@ final class Store: ObservableObject {
         if let r = scan.restorable, restoreCurrent { restorable = r.value }
         if let d = scan.dockerVMBytes { dockerVMBytes = d.value }
         if let apps = scan.topApps, memoryExpanded { topApps = apps }
+        if !scanned {
+            scanned = true
+            if officeOpen { markOfficeSeen() }
+        }
     }
 
     /// The Notification hook writes into this folder; refresh at once instead of on the next poll.
@@ -317,6 +346,12 @@ final class Store: ObservableObject {
             let result = await client.fetchPRs()
             prs = result.prs
             prErrors = result.errors
+            prsLoaded = true
+            if var seen = officeSeen, !seen.prsKnown {
+                seen.prsForYou = Set(prs.filter { $0.state.needsYou }.map(\.id))
+                seen.prsKnown = true
+                officeSeen = seen
+            }
             prFetch = nil
         }
     }
@@ -351,6 +386,11 @@ final class Store: ObservableObject {
             knownFailures = ids
             ciPrimed = true
             ci = results
+            if var seen = officeSeen, !seen.ciKnown {
+                seen.ciFailures = Set(results.flatMap { $0.failures.map(\.id) })
+                seen.ciKnown = true
+                officeSeen = seen
+            }
         }
     }
 
