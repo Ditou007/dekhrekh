@@ -31,8 +31,27 @@ private struct SessionRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 SessionLine(session: session, account: store.accountLabel(session), asking: store.questions[session.id] != nil, now: store.now)
                 if let agents = store.subagents[session.id] {
-                    detail(Text("\(agents.count) subagent\(agents.count == 1 ? "" : "s") running: \(agents.map(\.description).joined(separator: ", "))"),
-                           color: Palette.busy)
+                    detail(Text("\(agents.count) subagent\(agents.count == 1 ? "" : "s") running"), color: Palette.busy)
+                    ForEach(agents.prefix(4), id: \.agentId) { a in
+                        let stage = store.subagentStages[a.agentId].map { " · " + $0.summary } ?? ""
+                        Text(a.description + stage)
+                            .font(Fonts.small)
+                            .foregroundColor(Palette.busy.opacity(0.75))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.leading, 24)
+                    }
+                    if agents.count > 4 {
+                        detail(Text("and \(agents.count - 4) more"), color: Palette.dim)
+                    }
+                }
+                if let stage = store.stages[session.id], !stage.summary.isEmpty {
+                    Text(stage.summary)
+                        .font(Fonts.small)
+                        .foregroundColor(session.status == .busy ? Palette.busy.opacity(0.8) : Palette.dim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 14)
                 }
                 if let claim = store.claims[session.id] {
                     Text(claim)
@@ -50,7 +69,7 @@ private struct SessionRow: View {
                 }
             }
         }
-        .help(session.cwd)
+        .help(session.cwd + (session.model.map { "\n\($0)" + (session.effort.map { ", effort \($0)" } ?? "") } ?? ""))
         handoff
         if store.handoffStatus[session.id] == nil, let target = store.moveTarget(session) {
             moveButton(to: target)

@@ -15,7 +15,10 @@ struct StatusFeed: Decodable {
         let sevenDay: Window?
     }
     struct Cost: Decodable { let totalCostUsd: Double? }
-    struct Model: Decodable { let id: String? }
+    struct Model: Decodable {
+        let id: String?
+        let displayName: String?
+    }
     struct Effort: Decodable { let level: String? }
 
     let sessionId: String

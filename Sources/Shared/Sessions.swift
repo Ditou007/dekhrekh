@@ -34,6 +34,9 @@ struct Session: Identifiable {
     let ctxRemaining: Double?
     /// When this process started (and loaded its sign-in); nil for supervised background jobs.
     var startedAt: Date? = nil
+    /// The model and effort the session last reported through its status line ("Opus 5.5", "high").
+    var model: String? = nil
+    var effort: String? = nil
 }
 
 /// Why a session is waiting: the Notification hook's message (exact, instant) and the tool call
@@ -136,7 +139,9 @@ enum SessionReader {
                     status: AgentsList.status(row), isBackground: true,
                     statusSince: started ?? Date(timeIntervalSince1970: 0),
                     ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
-                    startedAt: started
+                    startedAt: started,
+                    model: ModelName.of(statusline[sid]?.model),
+                    effort: statusline[sid]?.effort?.level
                 )
             }
             return fromFiles + supervised
@@ -182,7 +187,9 @@ enum SessionReader {
             isBackground: (obj["kind"] as? String) == "bg",
             statusSince: Date(timeIntervalSince1970: sinceMs / 1000),
             ctxRemaining: statusline[sid]?.contextWindow?.remainingPercentage,
-            startedAt: (obj["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+            startedAt: (obj["startedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
+            model: ModelName.of(statusline[sid]?.model),
+            effort: statusline[sid]?.effort?.level
         )
     }
 

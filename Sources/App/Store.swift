@@ -1,6 +1,18 @@
 import AppKit
 import Combine
 
+enum DisplayMode: String, CaseIterable {
+    case widget, desktop, both
+
+    var title: String {
+        switch self {
+        case .widget: return "Widget"
+        case .desktop: return "Desktop (office window)"
+        case .both: return "Widget and Desktop"
+        }
+    }
+}
+
 enum Attention: Int, Comparable {
     case calm, warn, alert
 
@@ -29,6 +41,15 @@ final class Store: ObservableObject {
     private var crossedLimits: Set<String>?
     private static let limitChimeAt: [Double] = [75, 90]
     @Published private(set) var subagents: [String: [RunningSubagent]] = [:]
+    /// What each session is doing (phase and task-list progress), from its transcript.
+    @Published private(set) var stages: [String: SessionStage] = [:]
+    @Published private(set) var subagentStages: [String: SessionStage] = [:]
+    /// How far each session is through your last request, from the best source available.
+    @Published private(set) var progress: [String: SessionProgress] = [:]
+    /// Today's timeline for the office, newest last.
+    @Published private(set) var feed: [FeedEvent] = FeedLog.load()
+    /// When each running subagent was first seen, for how long it has been at work.
+    private(set) var subagentFirstSeen: [String: Date] = [:]
     @Published private(set) var restartCheck = RestartCheck(busy: [], subagents: [])
     @Published private(set) var macState = MacState.read()
     @Published private(set) var restorable: SessionSnapshot?
@@ -71,6 +92,36 @@ final class Store: ObservableObject {
         || UserDefaults.standard.bool(forKey: "hideFromCapture") {
         didSet { UserDefaults.standard.set(hideFromCapture, forKey: "hideFromCapture") }
     }
+    /// The office window is on screen and not covered, so its animation should run.
+    @Published var officeVisible = false
+    /// The room as it was when you last looked at the office; "while you were away" is measured from it.
+    @Published private(set) var officeSeen: OfficeBaseline?
+    /// Which views are up: the floating widget, the office window (desktop), or both.
+    @Published var displayMode = DisplayMode(rawValue: UserDefaults.standard.string(forKey: "displayMode") ?? "") ?? .widget {
+        didSet {
+            UserDefaults.standard.set(displayMode.rawValue, forKey: "displayMode")
+            onDisplayModeChange?()
+        }
+    }
+    var onDisplayModeChange: (() -> Void)?
+    var showsOffice: Bool { displayMode != .widget }
+
+    /// Set by the app delegate, which owns the window.
+    var openOffice: (() -> Void)?
+    var toggleOfficeFullScreen: (() -> Void)?
+    @Published var officeFullScreen = false
+
+    /// Before the first scan the room is empty, and a baseline taken then would report every
+    /// session as new; the first scan takes it instead.
+    private var scanned = false
+
+    private(set) var prsLoaded = false
+
+    func markOfficeSeen() {
+        guard scanned else { return }
+        officeSeen = officeSnapshot
+    }
+
     @Published var soundOn: Bool {
         didSet { UserDefaults.standard.set(soundOn, forKey: "soundOn") }
     }
@@ -129,7 +180,7 @@ final class Store: ObservableObject {
         let tick = poll ? self.tick : -1
         if poll { self.tick += 1 }
         let input = LocalScan.Input(
-            tick: tick, samples: usageSamples, topApps: memoryExpanded
+            tick: tick, samples: usageSamples, topApps: memoryExpanded || showsOffice
         )
         localRefresh = Task {
             let scan = await Task.detached(priority: .userInitiated) { LocalScan.run(input) }.value
@@ -147,6 +198,7 @@ final class Store: ObservableObject {
         if !waiting.subtracting(knownWaiting).isEmpty { chime(.newWaiting) }
         knownWaiting = waiting
 
+        recordFeed(scan)
         sessions = fresh
         claims = scan.claims
         handedOff = scan.handedOff
@@ -158,6 +210,9 @@ final class Store: ObservableObject {
         if !asking.subtracting(knownAsking).isEmpty { chime(.newWaiting) }
         knownAsking = asking
         waitReasons = scan.waitReasons
+        if stages != scan.stages { stages = scan.stages }
+        if subagentStages != scan.subagentStages { subagentStages = scan.subagentStages }
+        if progress != scan.progress { progress = scan.progress }
         accounts = scan.accounts
         usage = scan.usage
         let crossed = Set(usage.flatMap { u in
@@ -175,7 +230,37 @@ final class Store: ObservableObject {
         if let m = scan.macState { macState = m }
         if let r = scan.restorable, restoreCurrent { restorable = r.value }
         if let d = scan.dockerVMBytes { dockerVMBytes = d.value }
-        if let apps = scan.topApps, memoryExpanded { topApps = apps }
+        if let apps = scan.topApps, memoryExpanded || showsOffice { topApps = apps }
+        if !scanned {
+            scanned = true
+            if showsOffice { markOfficeSeen() }
+        }
+    }
+
+    /// Adds what changed since the last scan to the timeline. The first scan only sets the
+    /// starting point: everything already running at launch is not news.
+    private func recordFeed(_ scan: LocalScan) {
+        let now = Date()
+        let running = Set(scan.subagents.values.flatMap { $0.map(\.agentId) })
+        subagentFirstSeen = subagentFirstSeen.filter { running.contains($0.key) }
+        for id in running where subagentFirstSeen[id] == nil {
+            subagentFirstSeen[id] = scanned ? now : (scan.subagents.values.flatMap { $0 }.first { $0.agentId == id }?.lastActive ?? now)
+        }
+        guard scanned else { return }
+        let old = FeedDiff.Snapshot(sessions: sessions, stages: stages, questions: questions,
+                                    waitReasons: waitReasons, subagents: subagents)
+        let new = FeedDiff.Snapshot(sessions: scan.sessions, stages: scan.stages, questions: scan.questions,
+                                    waitReasons: scan.waitReasons, subagents: scan.subagents)
+        let events = FeedDiff.events(from: old, to: new, staff: Staff.employees(for: scan.sessions),
+                                     oldStaff: Staff.employees(for: sessions), now: now)
+        appendFeed(events)
+    }
+
+    func appendFeed(_ events: [FeedEvent]) {
+        guard !events.isEmpty else { return }
+        feed = FeedLog.trimmed(feed + events)
+        let snapshot = feed
+        DispatchQueue.global(qos: .utility).async { FeedLog.save(snapshot) }
     }
 
     /// The Notification hook writes into this folder; refresh at once instead of on the next poll.
@@ -317,6 +402,12 @@ final class Store: ObservableObject {
             let result = await client.fetchPRs()
             prs = result.prs
             prErrors = result.errors
+            prsLoaded = true
+            if var seen = officeSeen, !seen.prsKnown {
+                seen.prsForYou = Set(prs.filter { $0.state.needsYou }.map(\.id))
+                seen.prsKnown = true
+                officeSeen = seen
+            }
             prFetch = nil
         }
     }
@@ -348,9 +439,22 @@ final class Store: ObservableObject {
             let results = await client.fetchAll()
             let ids = Set(results.flatMap { $0.failures.filter { !$0.scheduled }.map(\.id) })
             if ciPrimed && !ids.subtracting(knownFailures).isEmpty { chime(.ciFailed) }
+            if ciPrimed {
+                let fresh = results.flatMap { r in r.failures.filter { !knownFailures.contains($0.id) }.map { (r.label, $0) } }
+                let fixed = knownFailures.subtracting(ids).count
+                appendFeed(fresh.map { repo, f in
+                    FeedEvent(at: Date(), who: "CI", lookSeed: nil, text: "\(repo): \(f.workflow) failed on \(f.branch)", kind: .fail)
+                } + (fixed > 0 ? [FeedEvent(at: Date(), who: "CI", lookSeed: nil,
+                                            text: "\(fixed) failure\(fixed == 1 ? "" : "s") cleared", kind: .pass)] : []))
+            }
             knownFailures = ids
             ciPrimed = true
             ci = results
+            if var seen = officeSeen, !seen.ciKnown {
+                seen.ciFailures = Set(results.flatMap { $0.failures.map(\.id) })
+                seen.ciKnown = true
+                officeSeen = seen
+            }
         }
     }
 

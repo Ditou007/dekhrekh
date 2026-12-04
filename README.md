@@ -27,7 +27,10 @@ It watches the sessions you start in your own terminal. There is no wrapper to a
 
 <img src="docs/sessions.png" width="320" align="right" alt="Sessions: one waiting on a permission, one low on context with a handoff button">
 
-- **Sessions.** Status, context left and what each session is working on. A session blocked on a
+- **Sessions.** Status, context left and what each session is working on, with its stage: the kind
+  of work it is doing (exploring, editing, testing, committing, shipping, delegating...) read from its
+  recent tool calls, and its progress through its own task list (`testing (pytest) · 4/7 Adding retry
+  tests`). For an idle session it is the last stage it was in. A session blocked on a
   permission prompt shows what it is asking for; one that ended its turn with a question shows
   "your turn". Click a session to jump to its tab in Ghostty, iTerm2 or Terminal.app (and its tmux
   pane), or to its project window in VS Code, Cursor, Windsurf, Zed or a JetBrains IDE.
@@ -45,6 +48,28 @@ you had open. Collapsed, it is a single bar:
 <img src="docs/compact.png" width="320" alt="Collapsed panel: 1 waiting, 1 low context">
 
 <br clear="right">
+
+### The office
+
+For a second screen there is the office: an ordinary window you can make full screen, with every
+session at a desk as a small pixel character that acts out its stage. Each project has its own
+employee, with a name and look that stay the same from day to day, and each subagent is a named
+helper; the plates show which model the session and each helper run on. Typing at a desk is editing; a
+monitor turned to you is a test run, green or red; a box is a commit, a rocket a push; small helpers
+are its subagents. A raised hand and "!" is a permission prompt, "?" a question, "z" a finished turn.
+The wall carries the rest: CI, pull requests that need you, usage limits, this Mac's memory and the
+server card. A note on the wall lists what changed while you were away (who finished, who is waiting,
+tasks done, new CI failures) and clears when you click the window. Below the desks, the desk log has
+one row per session with what the panel shows and more: model and effort, account, stage, context,
+and the last thing you asked it, with the handoff and "Continue on" buttons. Click a desk or a row to
+go to its terminal.
+
+Pick the mode from the menu bar item: Widget (the panel), Desktop (the office only) or both. The
+button in the panel header and the `"office"` shortcut bring the office up. While it is open,
+Dekhrekh shows in the Dock and Cmd-Tab; Esc or ctrl-cmd-F leaves full screen. It draws only what the panel already read, and its animation stops when it is hidden
+or covered, or when Reduce Motion is on.
+
+<img src="docs/office.png" alt="The office window: six sessions at desks, one waving with a permission prompt, one asking a question, a red test monitor, a rocket for a push; CI, usage, memory and server on the wall">
 
 ## Install
 
@@ -100,7 +125,7 @@ server sections. To change that, create `~/.config/dekhrekh/config.json`. Every 
 | `repos` | GitHub repos to watch. `ghUser` picks a `gh` account if you have several. With `actors` or `branches`, only those runs count. |
 | `server` | Turns on the server card. `parked` lists machines stopped on purpose. |
 | `stateDir` | Where Dekhrekh keeps its files (default `~/.claude/state/dekhrekh`). |
-| `shortcuts` | Global shortcuts: `jump` brings the next session that needs you to the front (press again to move on), `panel` shows or hides the panel. Defaults `{"jump": "ctrl+opt+j", "panel": "ctrl+opt+l"}`; the menu says if another app already holds one. |
+| `shortcuts` | Global shortcuts: `jump` brings the next session that needs you to the front (press again to move on), `panel` shows or hides the panel, `office` opens or closes the office window (no default). Defaults `{"jump": "ctrl+opt+j", "panel": "ctrl+opt+l"}`; the menu says if another app already holds one. |
 
 `dekhrekh config` shows what was loaded. Restart the app after editing.
 
@@ -162,12 +187,18 @@ Everything in the panel is available from the terminal, in a form other Claude s
 $ dekhrekh sessions usage
 CLAUDE SESSIONS (4 LIVE)
   Checkout flow: payment retries       WAITING 2m   ctx 61%
-    waiting on: Claude needs your permission to use Bash
+    waiting on: Claude needs your permission to use Bash · Bash: npm publish --tag next
+    stage: shipping (npm publish --tag next) · 3/6 Publishing the client package
     working on: shop-api: fix/payment-retry - retry and idempotency keys
   Release notes for v2.4               busy         ctx 17%
+    2 subagent(s) running: Draft migration notes, Collect merged PRs since v2.3
+    stage: editing (CHANGELOG.md)
   Search ranking experiment            busy         ctx 38%
+    stage: testing (pytest tests/ranking -q) · 4/7 Adding retry tests
     working on: search: exp/bm25-tuning - ranking weights
   Flaky e2e on CI                      idle         ctx 72%
+    asks you: Should I raise its retry count to 3, or quarantine it until the iframe wait is fixed?
+    stage: testing (npx playwright test checkout.spec.ts)
     working on: web: ci/e2e-retries - Playwright retries
 USAGE
   me@work.example   WORK, ALT   5h 46% (resets 2h 14m)   7d 58% (resets 2d 23h)
@@ -175,15 +206,17 @@ USAGE
 
 | Command | What it does |
 |---------|--------------|
-| `dekhrekh show <session>` | One session's folder, branch, recent prompts, replies and tool calls |
+| `dekhrekh show <session>` | One session's folder, branch, stage, recent prompts, replies and tool calls |
 | `dekhrekh claim "<repo>: <branch> - <what>"` / `claims` | Record what this session is changing / list every session's claim. A subagent claims with `--as <name>`: its claim is listed under its session and never replaces the session's. While a session has subagents running, a plain `claim` or `--clear` is refused (a subagent's shell can't be told apart from its session's); the session itself then adds `--session`. Unknown options are refused rather than ignored |
 | `dekhrekh ci --wait` / `ci --stats` | Wait for CI on this branch and print the failing step / queue and run times per job |
 | `dekhrekh handoff <session> [--force]` | The panel's handoff button; `--force` hands off with subagents running, keeping the old session open to relay their results |
 | `dekhrekh move <session> [--to=<profile>]` | The panel's "Continue on ..." button: the session exits and the same conversation resumes on another account of its group. Profiles signed in to the session's own account are skipped: moving there frees no headroom |
+| `dekhrekh progress <0-100> ["…"]` | Record how far this session is through the user's last request. Sessions without a report get a number from their task list, or from their helpers finished out of started |
 | `dekhrekh tell <session> "…"` | Type a message into another session's tab (from your own terminal) |
 | `dekhrekh restore` | Reopen the sessions that were open before a restart |
 
-Add `--json` for scripts. To let your agents use it, add a few lines to `CLAUDE.md`:
+Add `--json` for scripts. Each session's `stage` there has `phase`, `detail`, `tasks_done`,
+`tasks_total`, `current_task` and `tests_failed`, with nulls where there is nothing to show. To let your agents use it, add a few lines to `CLAUDE.md`:
 
 ```md
 - Before starting work in a repo, run `dekhrekh claims`; record yours with `dekhrekh claim "<repo>: <branch> - <what>"`.
@@ -191,6 +224,8 @@ Add `--json` for scripts. To let your agents use it, add a few lines to `CLAUDE.
   running, it claims for itself with `--session`.
 - After pushing, run `dekhrekh ci --wait` and report the result.
 - To see what another session is doing, run `dekhrekh show <name>`.
+- For any request with three or more steps, keep a task list (TodoWrite or TaskCreate), and at each
+  milestone run `dekhrekh progress <0-100> "<what is done or next>"`.
 ```
 
 ## Privacy
@@ -198,9 +233,10 @@ Add `--json` for scripts. To let your agents use it, add a few lines to `CLAUDE.
 - Everything stays on your Mac. Dekhrekh reads what Claude Code already records (`claude agents`,
   session files, transcripts), talks to GitHub through your `gh` login for the repos you list, and
   polls your server card URL. Nothing else: no analytics, no account.
-- The panel is hidden from screenshots and screen sharing by default, since it shows prompts and repo
-  names. Turn that off from its menu bar item.
-- `tools/demo.sh` runs the panel on made-up sessions, which is how the screenshots above were taken.
+- The panel and the office are hidden from screenshots and screen sharing by default, since they
+  show prompts and repo names. Turn that off from the menu bar item.
+- `tools/demo.sh` runs the panel and the office on made-up sessions, which is how the screenshots
+  above were taken.
 
 ## Building
 

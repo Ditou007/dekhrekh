@@ -139,7 +139,7 @@ enum TranscriptReader {
         return ToolAction(tool: name, detail: oneLine(detail, max: 100))
     }
 
-    private static func tailLines(_ url: URL) -> [String] {
+    static func tailLines(_ url: URL) -> [String] {
         guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? h.close() }
         let size = (try? h.seekToEnd()) ?? 0

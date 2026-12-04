@@ -4,6 +4,8 @@ struct RunningSubagent: Codable {
     let agentId: String
     let description: String
     let lastActive: Date
+    /// The model it runs on, from its meta file ("Opus 5.5"); nil when not recorded.
+    var model: String? = nil
 }
 
 /// Subagents a session started that have not finished. They run inside the session's own process,
@@ -13,9 +15,18 @@ enum Subagents {
     /// not counted as running.
     static let staleSeconds: TimeInterval = 30 * 60
 
+    /// Subagent logs sit next to the session's transcript, in `<session id>/subagents/`.
+    static func dir(for s: Session, statusline: StatusFeeds) -> URL? {
+        TranscriptReader.path(sessionId: s.id, statusline: statusline)?
+            .deletingPathExtension().appendingPathComponent("subagents")
+    }
+
+    static func log(_ agentId: String, of s: Session, statusline: StatusFeeds) -> URL? {
+        dir(for: s, statusline: statusline)?.appendingPathComponent("\(agentId).jsonl")
+    }
+
     static func running(for s: Session, statusline: StatusFeeds, quietFor: TimeInterval = staleSeconds) -> [RunningSubagent] {
-        guard let transcript = TranscriptReader.path(sessionId: s.id, statusline: statusline) else { return [] }
-        let dir = transcript.deletingPathExtension().appendingPathComponent("subagents")
+        guard let dir = dir(for: s, statusline: statusline) else { return [] }
         let fm = FileManager.default
         let metas = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.hasSuffix(".meta.json") }
@@ -29,7 +40,8 @@ enum Subagents {
             let log = dir.appendingPathComponent("\(id).jsonl")
             let modified = (try? fm.attributesOfItem(atPath: log.path)[.modificationDate] as? Date) ?? .distantPast
             guard now.timeIntervalSince(modified) < quietFor else { return nil }
-            return RunningSubagent(agentId: id, description: o["description"] as? String ?? id, lastActive: modified)
+            let model = (o["pickedEffortModel"] as? String ?? o["model"] as? String).map(ModelName.short)
+            return RunningSubagent(agentId: id, description: o["description"] as? String ?? id, lastActive: modified, model: model)
         }
         .sorted { $0.lastActive > $1.lastActive }
     }

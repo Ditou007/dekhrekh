@@ -34,14 +34,16 @@ enum Palette {
     }
 }
 
+/// One rounded family throughout, shared with the office window. Numbers use even-width digits
+/// so columns line up without switching to a monospaced face.
 enum Fonts {
-    static let title = Font.system(size: 12.5, weight: .semibold)
-    static let body = Font.system(size: 12)
-    static let bodyMedium = Font.system(size: 12, weight: .medium)
-    static let small = Font.system(size: 10.5)
-    static let label = Font.system(size: 9.5, weight: .semibold)
-    static let num = Font.system(size: 11, design: .monospaced)
-    static let numSmall = Font.system(size: 10, design: .monospaced)
+    static let title = Font.system(size: 12.5, weight: .semibold, design: .rounded)
+    static let body = Font.system(size: 12, design: .rounded)
+    static let bodyMedium = Font.system(size: 12, weight: .medium, design: .rounded)
+    static let small = Font.system(size: 10.5, design: .rounded)
+    static let label = Font.system(size: 10.5, weight: .semibold, design: .rounded)
+    static let num = Font.system(size: 11, design: .rounded).monospacedDigit()
+    static let numSmall = Font.system(size: 10, design: .rounded).monospacedDigit()
 }
 
 /// The padded column every panel section sits in.
@@ -60,7 +62,7 @@ struct SectionTitle: View {
     let title: String
 
     var body: some View {
-        Text(title.uppercased()).font(Fonts.label).tracking(0.9).foregroundColor(Palette.faint)
+        Text(title).font(Fonts.label).foregroundColor(Palette.dim)
     }
 }
 
