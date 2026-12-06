@@ -25,7 +25,7 @@ It watches the sessions you start in your own terminal. There is no wrapper to a
 
 ## What it shows
 
-<img src="docs/sessions.png" width="320" align="right" alt="Sessions: one waiting on a permission, one low on context with a handoff button">
+<img src="docs/sessions.png" width="320" align="right" alt="Sessions with their stage, task progress and subagents: one waiting on a permission, one asking a question, one low on context with a handoff button">
 
 - **Sessions.** Status, context left and what each session is working on, with its stage: the kind
   of work it is doing (exploring, editing, testing, committing, shipping, delegating...) read from its
