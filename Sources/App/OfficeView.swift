@@ -28,6 +28,7 @@ struct OfficeView: View {
         }
         .background(Office.night)
         .overlay(NeedsYouGlow(on: store.waitingCount + store.askingCount > 0))
+        .sheet(item: $store.hireDraft) { draft in HireSheet(store: store, draft: draft) }
         .foregroundColor(Office.paper)
         .environment(\.colorScheme, .dark)
     }
@@ -238,32 +239,22 @@ private struct FloorView: View {
     let frame: Int
     let now: Date
 
-    /// The desks take at most this share of the floor; the timeline and helpers below get the rest.
+    /// The desks take at most this share of the floor; the task board below gets the rest.
     static let deskShare: CGFloat = 0.66
 
     var body: some View {
         GeometryReader { g in
             let staff = Staff.employees(for: store.sessions)
-            let fit = Self.fit(count: store.sessions.count, in: CGSize(width: g.size.width, height: g.size.height * Self.deskShare))
+            let fit = Self.fit(count: store.sessions.count + 1, in: CGSize(width: g.size.width, height: g.size.height * Self.deskShare))
             ZStack(alignment: .top) {
                 FloorPlanks()
-                if store.sessions.isEmpty {
-                    VStack(spacing: 8) {
-                        Text("The office is empty").font(Office.title(20))
-                        Text("Sessions appear here as soon as Claude Code starts.").font(Office.text(13)).foregroundColor(Office.paperDim)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
+                do {
                     VStack(spacing: 0) {
                         desks(scale: fit.scale, compact: fit.compact, staff: staff)
                             .frame(height: min(fit.height, g.size.height * Self.deskShare))
-                        HStack(spacing: 18) {
-                            TimelinePane(store: store)
-                            HelpersPane(store: store, staff: staff, now: now)
-                                .frame(width: 430)
-                        }
-                        .padding(.horizontal, 22)
-                        .padding(.bottom, 18)
+                        TaskBoard(store: store, staff: staff, now: now)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, 18)
                     }
                 }
             }
@@ -301,6 +292,7 @@ private struct FloorView: View {
                 ForEach(store.sessions) { s in
                     DeskCard(store: store, session: s, employee: staff[s.id], frame: frame, now: now, scale: scale, compact: compact)
                 }
+                HireDesk(store: store, scale: scale)
             }
             .padding(.horizontal, 22)
             .padding(.top, 22)
@@ -350,6 +342,7 @@ private struct DeskCard: View {
     /// Name, model and activity only.
     var compact = false
     @ViewState private var hovering = false
+    @ViewState private var dropTarget = false
 
     var body: some View {
         let stage = store.stages[session.id]
@@ -365,6 +358,12 @@ private struct DeskCard: View {
         .contentShape(Rectangle())
         .onTapGesture { TerminalFocus.focus(session) }
         .onHover { hovering = $0 }
+        .dropDestination(for: String.self) { ids, _ in
+            guard let id = ids.first.flatMap(UUID.init(uuidString:)), store.board.contains(where: { $0.id == id }) else { return false }
+            store.give(id, to: session)
+            return true
+        } isTargeted: { dropTarget = $0 }
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(dropTarget ? Office.work : .clear, lineWidth: 2).padding(-6))
         .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Color.white.opacity(0.05) : .clear).padding(-6))
         .help(tooltip(stage: stage, question: question, agents: agents))
     }

@@ -25,7 +25,7 @@ It watches the sessions you start in your own terminal. There is no wrapper to a
 
 ## What it shows
 
-<img src="docs/sessions.png" width="320" align="right" alt="Sessions: one waiting on a permission, one low on context with a handoff button">
+<img src="docs/sessions.png" width="320" align="right" alt="Sessions with their stage, task progress and subagents: one waiting on a permission, one asking a question, one low on context with a handoff button">
 
 - **Sessions.** Status, context left and what each session is working on, with its stage: the kind
   of work it is doing (exploring, editing, testing, committing, shipping, delegating...) read from its
@@ -59,10 +59,15 @@ monitor turned to you is a test run, green or red; a box is a commit, a rocket a
 are its subagents. A raised hand and "!" is a permission prompt, "?" a question, "z" a finished turn.
 The wall carries the rest: CI, pull requests that need you, usage limits, this Mac's memory and the
 server card. A note on the wall lists what changed while you were away (who finished, who is waiting,
-tasks done, new CI failures) and clears when you click the window. Below the desks, the desk log has
-one row per session with what the panel shows and more: model and effort, account, stage, context,
-and the last thing you asked it, with the handoff and "Continue on" buttons. Click a desk or a row to
-go to its terminal.
+tasks done, new CI failures) and clears when you click the window. Click a desk to go to its terminal.
+
+The office is also where you hand out work. The free desk at the end of the row hires someone: pick a
+project folder, an account (the one with the most room on its limit is suggested), a model and the
+task, and a new Claude Code session starts in a Ghostty tab with that task as its first prompt.
+Below the desks, the task board holds what you want done: add a card, drag it onto a desk to type it
+into that session as its next prompt (a busy session gets it when its turn ends), or onto the free
+desk to hire someone for it. A card moves to Done when its session finishes the turn or reports
+100%. The board is kept in the state folder.
 
 Pick the mode from the menu bar item: Widget (the panel), Desktop (the office only) or both. The
 button in the panel header and the `"office"` shortcut bring the office up. While it is open,

@@ -138,22 +138,24 @@ EOF
   i=$((i + 1))
 done
 
-# A morning's worth of timeline, so the office's "On the floor today" pane has something to show.
-python3 - "$D/state/office-timeline.json" "$now" <<'PY'
+# A few cards on the office task board.
+python3 - "$D/state/office-board.json" "$now" <<'PY'
 import json, sys
 path, now = sys.argv[1], int(sys.argv[2])
-ev = [(95, "Bea", "project:docs#0", "started work in docs", "info"),
-      (80, "Asha", "project:search#0", "planned 7 tasks", "info"),
-      (64, "Bea", "project:docs#0", "finished task 7/7: Fix the sidebar links", "pass"),
-      (52, "Sana", "project:web#0", "gave Mo a job: Draft migration notes (Haiku 4.5)", "work"),
-      (51, "Sana", "project:web#0", "gave Sol a job: Collect merged PRs since v2.3 (Sonnet 5.5)", "work"),
-      (40, "CI", None, "homebrew: Documentation failed on rubocops-patches", "fail"),
-      (31, "Asha", "project:search#0", "tests failed (pytest tests/ranking -q)", "fail"),
-      (22, "Bea", "project:docs#0", "started shipping (git push -u origin chore/astro-5)", "work"),
-      (9, "Tomas", "project:web#1", "asked you: Should I raise its retry count to 3?", "needs"),
-      (2, "Noor", "project:shop-api#0", "needs your permission: Bash: npm publish --tag next", "needs")]
-json.dump([{"id": f"00000000-0000-0000-0000-{i:012d}", "at": now - m * 60, "who": w, "lookSeed": s, "text": t, "kind": k}
-           for i, (m, w, s, t, k) in enumerate(ev)], open(path, "w"))
+cards = [
+    {"text": "Add a dark mode toggle to the settings page", "status": "todo"},
+    {"text": "Write the migration guide for v2.4 users", "status": "todo"},
+    {"text": "Find out why checkout.spec is flaky on CI", "status": "assigned", "sessionId": "demo-3",
+     "who": "Tomas", "assignedAt": now - 900, "sawBusy": True, "note": "asked you something"},
+    {"text": "Tune BM25 weights on the title field", "status": "assigned", "sessionId": "demo-1",
+     "who": "Asha", "assignedAt": now - 2400, "sawBusy": True},
+    {"text": "Move the docs site to Astro 5", "status": "done", "sessionId": "demo-4", "who": "Bea",
+     "assignedAt": now - 7200, "doneAt": now - 600, "sawBusy": True},
+]
+for i, c in enumerate(cards):
+    c["id"] = f"00000000-0000-0000-0000-{i:012d}"
+    c.setdefault("sawBusy", False)
+json.dump(cards, open(path, "w"))
 PY
 
 cat > "$D/server/status" <<EOF
