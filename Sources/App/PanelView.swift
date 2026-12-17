@@ -127,6 +127,19 @@ private struct PanelHeader: View {
         .padding(.vertical, 9)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { store.compact.toggle() }
+        .modifier(DragsWindow())
+    }
+}
+
+/// Background drags in the hosting view do not reach `isMovableByWindowBackground` on every macOS
+/// release, so the header moves the panel itself. Clicks on its buttons and pills still go to them.
+private struct DragsWindow: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.gesture(WindowDragGesture())
+        } else {
+            content
+        }
     }
 }
 
